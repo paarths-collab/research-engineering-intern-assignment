@@ -5,44 +5,30 @@ The LLM receives ONLY a pre-processed payload (no raw posts).
 It never touches the internet or guesses events.
 """
 
-from api_security import consume_provider_call
 import asyncio
 import logging
 import json
 
-from litellm import acompletion, RateLimitError # type: ignore
-from streamgraph2.data.config import GROQ_API_KEY, LLM_MODEL
+from llm_models import LLMError, chat_completion, llm_config
 
 log = logging.getLogger(__name__)
 
-_RATE_LIMIT_WAIT = 60   # seconds to wait when Groq TPM limit is hit
-_MAX_RETRIES     = 3    # max retry attempts per call
+_RATE_LIMIT_WAIT = 8    # seconds; the browser is waiting on this request
+_MAX_RETRIES     = 2    # attempts per call
 
 
 async def _call_llm(messages: list[dict], max_tokens: int = 800, temperature: float = 0.3) -> str:
-    """Wrapper around acompletion with automatic rate-limit retry (waits 60 s)."""
+    """One chat completion, retried once after a short wait when rate limited."""
     for attempt in range(1, _MAX_RETRIES + 1):
         try:
-            consume_provider_call()
-            response = await acompletion(
-                num_retries=0, timeout=45.0,
-                model=LLM_MODEL,
-                messages=messages,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                api_key=GROQ_API_KEY,
+            return await chat_completion(
+                messages, config=llm_config("LLM_MODEL"), max_tokens=max_tokens, temperature=temperature,
             )
-            return response.choices[0].message.content.strip()  # type: ignore
-        except RateLimitError as e:
-            if attempt < _MAX_RETRIES:
-                log.warning(
-                    "Groq rate limit hit (attempt %d/%d). Waiting %ds before retry. %s",
-                    attempt, _MAX_RETRIES, _RATE_LIMIT_WAIT, e,
-                )
-                await asyncio.sleep(_RATE_LIMIT_WAIT)
-            else:
-                log.error("Groq rate limit exceeded after %d attempts.", _MAX_RETRIES)
+        except LLMError as exc:
+            if not exc.rate_limited or attempt == _MAX_RETRIES:
                 raise
+            log.warning("LLM rate limit hit; retrying in %ds.", _RATE_LIMIT_WAIT)
+            await asyncio.sleep(_RATE_LIMIT_WAIT)
     raise RuntimeError("LLM call failed without a response")
 
 
@@ -134,7 +120,7 @@ async def extract_topics(headlines: list[dict]) -> list[dict]:
     """
     raw = await _call_llm(
         messages=[{"role": "user", "content": _build_topic_extraction_prompt(headlines)}],
-        max_tokens=1200,
+        max_tokens=2500,
     )
 
     def _strip_fences(text: str) -> str:
@@ -207,7 +193,7 @@ async def extract_topics(headlines: list[dict]) -> list[dict]:
                     ),
                 },
             ],
-            max_tokens=1400,
+            max_tokens=2500,
             temperature=0,
         )
         return _parse_topics(repaired)
@@ -253,7 +239,9 @@ Which subreddits drove the most volume? Were there bridge communities sharing ac
 List the 2–3 dominant claims made in these posts. For each, note if a counter-narrative existed and which communities pushed back.
 
 **INTELLIGENCE ASSESSMENT**
-What does this narrative event reveal about underlying social tensions or political dynamics? What is the most likely real-world trigger? Is this a one-off spike or part of a longer pattern?"""
+What does this narrative event reveal about underlying social tensions or political dynamics? What is the most likely real-world trigger? Is this a one-off spike or part of a longer pattern?
+
+Keep the whole brief under 900 words and finish every section."""
 
 
 async def generate_narrative_analysis(topic: str, posts: list[dict]) -> str:
@@ -263,5 +251,5 @@ async def generate_narrative_analysis(topic: str, posts: list[dict]) -> str:
     """
     return await _call_llm(
         messages=[{"role": "user", "content": _build_narrative_analysis_prompt(topic, posts)}],
-        max_tokens=1600,
+        max_tokens=4000,
     )

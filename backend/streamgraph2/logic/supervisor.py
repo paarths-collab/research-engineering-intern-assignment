@@ -28,7 +28,7 @@ from streamgraph2.llm import validator_agent
 from streamgraph2.llm import anomaly_agent
 from streamgraph2.llm import repair_agent
 from streamgraph2.llm import report_agent
-from streamgraph2.data.config import GROQ_API_KEY, LLM_MODEL
+from llm_models import llm_config
 
 
 # ── Direct mode (no CrewAI) ───────────────────────────────────
@@ -63,10 +63,8 @@ def _build_crew(pipeline_result: Dict) -> "Crew":
     from crewai import LLM
 
     # Initialize LLM properly from config
-    llm = LLM(
-        model=LLM_MODEL,
-        temperature=0.2
-    )
+    config = llm_config("LLM_MODEL")
+    llm = LLM(model=f"{config.provider}/{config.model}", api_key=config.api_key, base_url=config.base_url)
 
     # ── Agent definitions ─────────────────────────────────────
 

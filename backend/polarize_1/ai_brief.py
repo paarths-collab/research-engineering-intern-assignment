@@ -1,18 +1,13 @@
 """
-ai_brief.py — Calls Groq via LiteLLM to generate an intelligence brief.
+ai_brief.py — Calls the configured LLM to generate an intelligence brief.
 
 Takes a structured payload (from polarize_1.compute.get_subreddit_summary_payload)
 and returns a clean, analytical paragraph. No raw data passed — only
 structured metrics so the LLM interprets, not restates.
 """
 
-from api_security import consume_provider_call
-import os
-from litellm import acompletion
+from llm_models import chat_completion, llm_config
 
-from llm_models import litellm_model
-
-MODEL = litellm_model("HIGH_MODEL")
 MAX_TOKENS = 2500
 
 
@@ -84,17 +79,12 @@ Note which other communities share overlapping media diets and what that indicat
 Tone: specialized, highly analytical, neutral, and professional. No bullet points under the headers (use paragraphs). Do not use the word "echo chamber". Do not make political value judgments. Do not invent information not provided in the metrics."""
 
 
-async def generate_brief(payload: dict, api_key: str) -> str:
+async def generate_brief(payload: dict) -> str:
     """
-    Async call to Groq via LiteLLM. Returns the brief as a plain string.
+    Return the brief as a plain string. Raises LLMError when the provider fails.
     """
-    consume_provider_call()
-    response = await acompletion(
-        num_retries=0, timeout=45.0,
-        model=MODEL,
-        messages=[{"role": "user", "content": _build_prompt(payload)}],
+    return await chat_completion(
+        [{"role": "user", "content": _build_prompt(payload)}],
+        config=llm_config("HIGH_MODEL"),
         max_tokens=MAX_TOKENS,
-        api_key=api_key
     )
-
-    return response.choices[0].message.content.strip()

@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from datetime import datetime, timezone
 from app.config import get_settings
+from llm_models import active_provider, llm_ready
 from app.database.connection import get_connection
 from app.utils.geocoder import get_cache_size
 
@@ -31,7 +32,8 @@ async def health_detailed():
         checks["database"] = f"error: {e}"
 
     # API keys configured
-    checks["groq_configured"] = bool(settings.GROQ_API_KEY)
+    checks["llm_provider"] = active_provider()
+    checks["llm_configured"] = llm_ready()
     checks["reddit_configured"] = bool(settings.REDDIT_CLIENT_ID)
     checks["newsapi_configured"] = bool(settings.NEWSAPI_KEY)
     checks["tavily_configured"] = bool(settings.TAVILY_API_KEY)

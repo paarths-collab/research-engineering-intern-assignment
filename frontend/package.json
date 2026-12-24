@@ -6,7 +6,8 @@
     "test": "node --test tests/*.test.mjs",
     "dev": "next dev --webpack",
     "build": "next build --webpack",
-    "start": "next start"
+    "start": "next start",
+    "snapshots": "node scripts/capture-snapshots.mjs"
   },
   "dependencies": {
     "@headlessui/react": "^2.2.9",
@@ -26,6 +27,7 @@
     "react-markdown": "^10.1.0",
     "reactflow": "^11.11.4",
     "recharts": "^3.8.0",
+    "remark-gfm": "^4.0.1",
     "resium": "^1.19.4",
     "three": "^0.169.0",
     "three-globe": "2.31.1",

@@ -1,7 +1,9 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { apiFetch } from '../../lib/apiClient.mjs';
+import { forgetSaved } from '../../lib/backendWake.mjs';
+import { useBackend } from '../../lib/useBackend';
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import dynamic from "next/dynamic";
 
@@ -86,6 +88,8 @@ function NarrativeRow({ narrative, isActive, onClick }) {
     );
 }
 
+const NETWORK = "/api/network/intelligence";
+
 export default function IntelligencePage() {
   const [graphData, setGraphData] = useState(null);
   const [focusedGraphData, setFocusedGraphData] = useState(null);
@@ -110,6 +114,7 @@ export default function IntelligencePage() {
   const [analysisReport, setAnalysisReport] = useState("");
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [searchGraphData, setSearchGraphData] = useState(null);
+  const [searchKey, setSearchKey] = useState(0); // a new key resets the search box
   const [isAiPanelMaximized, setIsAiPanelMaximized] = useState(false);
   const [collapsedSections, setCollapsedSections] = useState({
     filters: false,
@@ -119,6 +124,33 @@ export default function IntelligencePage() {
     nodeInfo: false,
     search: false,
   });
+
+  const { version } = useBackend();
+  const graphVersion = useRef(version);
+  const [loadError, setLoadError] = useState("");
+  const narrativeRef = useRef(null); // the current selection, for answers that arrive late
+  const analysisRequest = useRef(0);
+  const focusRequest = useRef(0);
+
+  const selectNarrative = useCallback((id) => {
+    narrativeRef.current = id;
+    analysisRequest.current += 1;
+    setAnalysisLoading(false);
+    setAnalysisReport("");
+    setSelectedNarrativeId(id);
+    setOverlayEdges([]);
+    forgetSaved("GET", `${NETWORK}/narrative/x/overlay`);
+    forgetSaved("POST", `${NETWORK}/narrative/x/analyze`);
+  }, []);
+
+  const clearFocus = useCallback(() => {
+    focusRequest.current += 1;
+    setSubredditInsightLoading(false);
+    setSubredditInsight(null);
+    setFocusedGraphData(null);
+    setFocusedSubreddit(null);
+    forgetSaved("GET", `${NETWORK}/subreddit/x/details`, `${NETWORK}/subreddit/x/ecosystem`);
+  }, []);
 
   // ── Bootstrap metadata (spread/reach/timeline) ───────────────────────────
   useEffect(() => {
@@ -136,14 +168,20 @@ export default function IntelligencePage() {
       }
     }
     loadMeta();
-  }, []);
+  }, [version]);
 
   // ── 1. Fetch Graphs (Tri-mode) ──────────────────────────────────────────────
   useEffect(() => {
+    // Live data replacing a snapshot keeps the current view; a filter change resets it.
+    const refreshOnly = graphVersion.current !== version;
+    graphVersion.current = version;
+    let stale = false;
     async function fetchGraph() {
-      setLoading(true);
-      setFocusedGraphData(null);
-      setFocusedSubreddit(null);
+      if (!refreshOnly) {
+        setLoading(true);
+        setFocusedGraphData(null);
+        setFocusedSubreddit(null);
+      }
       try {
         const q = new URLSearchParams({
           mode: viewMode,
@@ -160,19 +198,25 @@ export default function IntelligencePage() {
         const res = await apiFetch(`/api/network/intelligence/graph?${q.toString()}`);
         if (res.ok) {
           const data = await res.json();
+          if (stale) return;
           console.log(`[GraphFetch] Received ${data.nodes?.length || 0} nodes, ${data.edges?.length || 0} edges`);
           setGraphData(data);
+          setLoadError("");
         } else {
           console.error(`[GraphFetch] Failed: ${res.status}`);
         }
       } catch (e) {
         console.error("[GraphFetch] Error:", e);
+        if (!stale) setLoadError(`Graph not updated: ${e.message}`);
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
     }
     fetchGraph();
-  }, [viewMode, minAuthors, minSubreddits, selectedNarrativeId, selectedAuthorFilter]);
+    return () => { stale = true; };
+  }, [viewMode, minAuthors, minSubreddits, selectedNarrativeId, selectedAuthorFilter, version]);
+
+  useEffect(clearFocus, [clearFocus, viewMode, minAuthors, minSubreddits, selectedAuthorFilter]);
 
   const handleSearchResults = (data) => {
     if (!data) {
@@ -184,6 +228,7 @@ export default function IntelligencePage() {
 
   // ── 2. Fetch Narratives List ──────────────────────────────────────────────
   useEffect(() => {
+    let stale = false;
     async function fetchNarratives() {
       try {
         const q = new URLSearchParams({
@@ -195,12 +240,16 @@ export default function IntelligencePage() {
         const res = await apiFetch(`/api/network/intelligence/narratives?${q.toString()}`);
         if (res.ok) {
           const data = await res.json();
-          setNarratives(data.items || []);
+          if (!stale) setNarratives(data.items || []);
         }
-      } catch (e) { console.error(e); }
+      } catch (e) {
+        console.error(e);
+        if (!stale) setLoadError(`Headlines not updated: ${e.message}`);
+      }
     }
     fetchNarratives();
-  }, [minAuthors, minSubreddits]);
+    return () => { stale = true; };
+  }, [minAuthors, minSubreddits, version]);
 
   // ── 3. Fetch Leaderboard ────────────────────────────────────────────────
   useEffect(() => {
@@ -218,25 +267,29 @@ export default function IntelligencePage() {
       }
     }
     fetchLeaderboard();
-  }, []);
+  }, [version]);
 
   // ── 4. Handle Narrative Selection (Overlay) ────────────────────────────────
+  const loadOverlay = useCallback(async (narrativeId) => {
+    try {
+        const res = await apiFetch(`${NETWORK}/narrative/${narrativeId}/overlay`);
+        const data = await res.json();
+        if (narrativeRef.current === narrativeId) setOverlayEdges(data.edges || []);
+    } catch (e) {
+        console.error(e);
+        if (narrativeRef.current === narrativeId) setLoadError(`Spread path not loaded: ${e.message}`);
+    }
+  }, []);
+
   const handleSelectNarrative = useCallback(async (narrativeId) => {
     if (selectedNarrativeId === narrativeId) {
-        setSelectedNarrativeId(null);
-        setOverlayEdges([]);
+        selectNarrative(null);
         return;
     }
-    setSelectedNarrativeId(narrativeId);
-    setAnalysisReport("");
-    try {
-        const res = await apiFetch(`/api/network/intelligence/narrative/${narrativeId}/overlay`);
-        if (res.ok) {
-            const data = await res.json();
-            setOverlayEdges(data.edges || []);
-        }
-    } catch (e) { console.error(e); }
-  }, [selectedNarrativeId]);
+    clearFocus();
+    selectNarrative(narrativeId);
+    await loadOverlay(narrativeId);
+  }, [selectedNarrativeId, selectNarrative, clearFocus, loadOverlay]);
 
   const handleToggleAuthorFilter = useCallback((author) => {
     const next = String(author || "").trim();
@@ -246,26 +299,64 @@ export default function IntelligencePage() {
 
   const runNarrativeAnalysis = useCallback(async () => {
     if (!selectedNarrativeId) return;
+    const request = ++analysisRequest.current;
     setAnalysisLoading(true);
     try {
       const res = await apiFetch(`/api/network/intelligence/narrative/${selectedNarrativeId}/analyze`, { method: "POST" });
       const payload = await res.json();
+      if (request !== analysisRequest.current) return;
       if (res.ok) {
         setAnalysisReport(payload.report || "No analysis returned.");
       } else {
         setAnalysisReport(payload?.detail || "Analysis failed.");
       }
     } catch (e) {
-      setAnalysisReport(e.message || "Analysis failed.");
+      if (request === analysisRequest.current) setAnalysisReport(e.message || "Analysis failed.");
       console.error(e);
     } finally {
-      setAnalysisLoading(false);
+      if (request === analysisRequest.current) setAnalysisLoading(false);
     }
   }, [selectedNarrativeId]);
+
+  const loadSubreddit = useCallback(async (label) => {
+    const request = ++focusRequest.current;
+    const current = () => request === focusRequest.current;
+    setSubredditInsightLoading(true);
+    try {
+      const q = new URLSearchParams({
+        min_authors: String(minAuthors),
+        min_subreddits: String(minSubreddits),
+      });
+      const base = `${NETWORK}/subreddit/${encodeURIComponent(label)}`;
+      const [detail, eco] = await Promise.all(
+        [`${base}/details?${q}`, `${base}/ecosystem?${q}`].map(async (url) => (await apiFetch(url)).json())
+      );
+      if (!current()) return;
+      setSubredditInsight(detail);
+      setFocusedGraphData({ nodes: eco.nodes || [], edges: eco.edges || [] });
+      setFocusedSubreddit(label);
+      setLoadError("");
+    } catch (e) {
+      console.error(e);
+      if (current()) setLoadError(`r/${label} not loaded: ${e.message}`);
+    } finally {
+      if (current()) setSubredditInsightLoading(false);
+    }
+  }, [minAuthors, minSubreddits]);
+
+  // Views opened by a click also move from saved to live data once the backend is up.
+  const reloadClicked = useRef(null);
+  reloadClicked.current = () => {
+    if (focusedSubreddit) loadSubreddit(focusedSubreddit);
+    if (selectedNarrativeId) loadOverlay(selectedNarrativeId);
+  };
+  useEffect(() => { if (version > 0) reloadClicked.current(); }, [version]);
 
   const handleNodeClick = useCallback(async (node) => {
     setSelectedNode(node);
     setSubredditInsight(null);
+    focusRequest.current += 1; // a slower earlier click must not land on this one
+    setSubredditInsightLoading(false);
 
     if (!node) return;
 
@@ -273,39 +364,8 @@ export default function IntelligencePage() {
     const type = node.type;
 
     if (type === "subreddit") {
-      setSubredditInsightLoading(true);
-      try {
-        setSelectedNarrativeId(null);
-        setOverlayEdges([]);
-
-        const q = new URLSearchParams({
-          min_authors: String(minAuthors),
-          min_subreddits: String(minSubreddits),
-        });
-        const [detailRes, ecoRes] = await Promise.all([
-          apiFetch(
-            `/api/network/intelligence/subreddit/${encodeURIComponent(label)}/details?${q.toString()}`
-          ),
-          apiFetch(`/api/network/intelligence/subreddit/${encodeURIComponent(label)}/ecosystem?${q.toString()}`),
-        ]);
-
-        if (detailRes.ok) {
-          setSubredditInsight(await detailRes.json());
-        }
-
-        if (ecoRes && ecoRes.ok) {
-          const eco = await ecoRes.json();
-          setFocusedGraphData({ nodes: eco.nodes || [], edges: eco.edges || [] });
-          setFocusedSubreddit(label);
-        } else {
-          setFocusedGraphData(null);
-          setFocusedSubreddit(null);
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        setSubredditInsightLoading(false);
-      }
+      selectNarrative(null);
+      await loadSubreddit(label);
     } else if (type === "domain") {
       // Redirection logic for domain click
       if (node.metadata?.url) {
@@ -327,12 +387,9 @@ export default function IntelligencePage() {
         stats: { reach: "N/A", post_count: "N/A" }
       });
     }
-  }, [minAuthors, minSubreddits]);
+  }, [selectNarrative, loadSubreddit]);
 
-  const handleResetSubredditFocus = useCallback(() => {
-    setFocusedGraphData(null);
-    setFocusedSubreddit(null);
-  }, []);
+  const handleResetSubredditFocus = clearFocus;
 
   useEffect(() => {
     if (!String(analysisReport || "").trim()) {
@@ -488,6 +545,11 @@ export default function IntelligencePage() {
                         </div>
                     </div>
                 )}
+                {loadError && (
+                    <p role="alert" className="absolute top-3 right-3 z-20 max-w-sm border border-red-500/40 bg-black/85 px-3 py-2 text-[10px] text-red-200">
+                        {loadError}
+                    </p>
+                )}
                 <IntelligenceGraph 
                     graphData={finalGraphData} 
                     onNodeClick={handleNodeClick} 
@@ -533,7 +595,11 @@ export default function IntelligencePage() {
                     <div className="flex items-center gap-2">
                       {searchGraphData && (
                         <button
-                          onClick={() => setSearchGraphData(null)}
+                          onClick={() => {
+                            setSearchGraphData(null);
+                            setSearchKey((key) => key + 1);
+                            forgetSaved("GET", `${NETWORK}/search`);
+                          }}
                           className="text-[9px] uppercase tracking-wider px-2 py-0.5 border border-red-500/50 text-red-400 hover:bg-red-500/10 transition-colors"
                         >
                           Clear
@@ -551,6 +617,7 @@ export default function IntelligencePage() {
                 />
                 {!collapsedSections.search && (
                   <KeywordSearch 
+                    key={searchKey}
                     onSearch={handleSearchResults} 
                     viewMode={viewMode}
                     externalStats={graphData?.keyword_stats}

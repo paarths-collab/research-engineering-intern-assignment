@@ -516,8 +516,8 @@ try:
         get_global_ecosystem_payload,
     )
     from polarize_1.ai_brief import generate_brief
+    from llm_models import LLMError, MISSING_KEY_MESSAGE, chat_completion, llm_config, llm_ready
     from pydantic import BaseModel as _BM
-    import os as _os
 
     _store = DataStore()
     _store.load()
@@ -583,28 +583,28 @@ try:
         actual_sub = next((s for s in _store.subreddits if s.lower() == req.subreddit.lower()), None)
         if not actual_sub:
             raise HTTPException(404, f"Unknown subreddit: {req.subreddit}")
-        api_key = _os.getenv("GROQ_API_KEY")
-        if not api_key:
-            raise HTTPException(500, "GROQ_API_KEY not set")
+        if not llm_ready():
+            raise HTTPException(503, MISSING_KEY_MESSAGE)
         payload = get_subreddit_summary_payload(_store, actual_sub)
-        brief = await generate_brief(payload, api_key)
+        try:
+            brief = await generate_brief(payload)
+        except LLMError as exc:
+            raise HTTPException(502, str(exc))
         return {"subreddit": actual_sub, "brief": brief, "payload": payload}
 
     class _DomainAnalysisRequest(_BM):
         domain: str
         subreddit: str = "politics"
         category: str = "General"
-        narratives: list = []
+        narratives: list[str] = []
 
     @polar_app.post("/ai-analysis")
     async def _domain_analysis(req: _DomainAnalysisRequest):
         import json
         from pathlib import Path
-        import httpx
         from polarize_1.compute import get_domain_posts
 
-        api_key = _os.getenv("GROQ_API_KEY")
-        data_dir = Path(__file__).resolve().parent / ".." / "data"
+        data_dir = Path(os.getenv("DATA_PATH") or Path(__file__).resolve().parent / ".." / "data")
         cache_file = data_dir / "ai_cache.json"
         
         # 1. Check Cache
@@ -615,12 +615,14 @@ try:
             except: pass
             
         cache_key = f"{req.subreddit}:{req.domain}"
+        if llm_ready():  # keep answers per model, so older ones do not hide a model change
+            cache_key += f":{llm_config('FAST_MODEL').model}"
         if cache_key in cache:
             return {"analysis": cache[cache_key]}
 
         # 2. Get Real News Context
         titles = get_domain_posts(_store, req.subreddit, req.domain, limit=20)
-        news_context = "\n".join([f"- {t}" for t in titles[:10]]) if titles else "No specific titles found."
+        news_context = "\n".join(f"- {t['title']}" for t in titles[:10]) if titles else "No specific titles found."
 
         # 3. Build Detailed Prompt
         narratives_str = ", ".join(req.narratives[:3]) if req.narratives else "various topics"
@@ -636,24 +638,15 @@ try:
         )
 
         analysis = ""
-        if api_key:
-            try:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    consume_provider_call()
-                    resp = await client.post(
-                        "https://api.groq.com/openai/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                        json={
-                            "model": "openai/gpt-oss-20b",
-                            "messages": [{"role": "user", "content": prompt}],
-                            "max_tokens": 300,
-                        },
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        analysis = data["choices"][0]["message"]["content"].strip()
-            except Exception as e:
-                log.warning("Groq domain analysis failed: %s", e)
+        try:
+            analysis = await chat_completion(
+                [{"role": "user", "content": prompt}],
+                config=llm_config("FAST_MODEL"),
+                max_tokens=500,
+                timeout=30.0,
+            )
+        except LLMError as exc:
+            log.warning("Domain analysis failed: %s", exc)
 
         # 4. Fallback if no API key or failed
         if not analysis:
@@ -669,6 +662,9 @@ try:
                 f"The community engages with it primarily around {narratives_str}, "
                 f"indicating a reliance on its specific editorial framing for these topics."
             )
+
+            # Not cached, so the next request tries the model again.
+            return {"analysis": analysis, "generation": "fallback_template"}
 
         # 5. Save to Cache
         cache[cache_key] = analysis
@@ -848,13 +844,14 @@ async def _main_lifespan(application: FastAPI):
     except Exception as e:
         log.warning("streamgraph2 pool init error: %s", e)
 
-    # hybrid_chatbot — init_resources() initializes the SQL store (opens a prebuilt
-    # DuckDB read-only, else builds it from the CSVs; failures are recorded in the
-    # store status shown by /api/chatbot/health instead of blocking startup)
+    # hybrid_chatbot — build the SQL store in the background so it does not delay the
+    # first response. The store is lock-guarded: an early question waits for it, and
+    # failures are recorded in the status shown by /api/chatbot/health.
+    chatbot_warmup = None
     try:
+        import asyncio
         from hybrid_chatbot.api import init_resources as _hc_init
-        _hc_init()
-        log.info("✓ hybrid_chatbot resources initialised")
+        chatbot_warmup = asyncio.create_task(asyncio.to_thread(_hc_init))
     except Exception as e:
         log.warning("hybrid_chatbot init failed: %s", e)
 
@@ -876,6 +873,8 @@ async def _main_lifespan(application: FastAPI):
     yield
 
     # Cleanup
+    if chatbot_warmup:
+        await asyncio.gather(chatbot_warmup, return_exceptions=True)
     try:
         import streamgraph2.data.db as _sg_db2
         await _sg_db2.close_pool()
@@ -893,7 +892,7 @@ _env_origins = os.getenv("FRONTEND_ORIGINS", "")
 if _env_origins.strip():
     frontend_origins = [origin.strip() for origin in _env_origins.split(",") if origin.strip()]
 
-from api_security import APISecurityMiddleware, consume_provider_call
+from api_security import APISecurityMiddleware
 
 app.add_middleware(APISecurityMiddleware)
 

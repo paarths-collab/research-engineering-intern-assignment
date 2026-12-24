@@ -13,6 +13,7 @@ Routes (all under /api prefix from stream_app):
 from __future__ import annotations
 
 import json
+import os
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -20,12 +21,21 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from llm_models import MISSING_KEY_MESSAGE, llm_config, llm_ready
 from streamgraph2.data import db
 
 router = APIRouter(tags=["Cluster Intelligence"])
 
 # ── Shared cache (ai_cache.json, same file used by hybrid_crew) ──
-_CACHE_PATH = Path(__file__).resolve().parents[3] / "data" / "ai_cache.json"
+_CACHE_PATH = Path(os.getenv("DATA_PATH") or Path(__file__).resolve().parents[3] / "data") / "ai_cache.json"
+_FAILED_BRIEF = ("[Analysis unavailable", "[GROQ_API_KEY not configured")
+
+
+def _usable(entry: dict) -> bool:
+    """False for failures that older versions cached as if they were results."""
+    if entry.get("llm_error") or str(entry.get("brief") or "").startswith(_FAILED_BRIEF):
+        return False
+    return "topics" not in entry or bool(entry["topics"])
 
 
 def _load_cache() -> dict:
@@ -42,6 +52,11 @@ def _save_cache(cache: dict) -> None:
         json.dumps(cache, indent=2, default=str, ensure_ascii=False),
         encoding="utf-8",
     )
+
+
+def _for_model(key: str) -> str:
+    """Keep answers per model, so a model change is not hidden by older cached answers."""
+    return f"{key}:{llm_config().model}" if llm_ready() else key
 
 
 def _cache_key(cluster: str, event_date: str, topic: str) -> str:
@@ -96,9 +111,9 @@ async def analyze_event(req: EventAnalysisRequest):
     Returns the full payload + brief + cached flag.
     """
     cache = _load_cache()
-    key   = _cache_key(req.cluster, req.event_date, req.topic)
+    key   = _for_model(_cache_key(req.cluster, req.event_date, req.topic))
 
-    if key in cache:
+    if key in cache and _usable(cache[key]) and cache[key].get("topic") == req.topic:
         return {**cache[key], "cached": True}
 
     # Build context from ±10-day post window
@@ -115,23 +130,22 @@ async def analyze_event(req: EventAnalysisRequest):
     }
 
     # LLM brief — graceful degradation if API key missing
-    from streamgraph2.data.config import GROQ_API_KEY
-
     brief: str
-    if GROQ_API_KEY:
+    if llm_ready():
         try:
             from streamgraph2.llm.event_llm import generate_event_brief
             brief = await generate_event_brief(payload)
         except Exception as exc:
             brief = f"[Analysis unavailable: {exc}]"
     else:
-        brief = "[GROQ_API_KEY not configured — LLM brief unavailable]"
+        brief = f"[Analysis unavailable: {MISSING_KEY_MESSAGE}]"
 
     result = {**payload, "brief": brief}
 
-    # Persist to cache (without the runtime `cached` flag)
-    cache[key] = result
-    _save_cache(cache)
+    # Persist to cache (without the runtime `cached` flag); failures are retried.
+    if _usable(result):
+        cache[key] = result
+        _save_cache(cache)
 
     return {**result, "cached": False}
 
@@ -262,8 +276,8 @@ async def extract_topics_endpoint(req: ExtractTopicsRequest):
     Cached by date range.
     """
     cache = _load_cache()
-    key   = f"topics_extract_{req.start_date}_{req.end_date}"
-    if key in cache:
+    key   = _for_model(f"topics_extract_{req.start_date}_{req.end_date}")
+    if key in cache and _usable(cache[key]):
         return {**cache[key], "cached": True}
 
     try:
@@ -290,11 +304,9 @@ async def extract_topics_endpoint(req: ExtractTopicsRequest):
         for _, row in sub.iterrows()
     ]
 
-    from streamgraph2.data.config import GROQ_API_KEY
-
     topics: list
     llm_error: str | None = None
-    if GROQ_API_KEY:
+    if llm_ready():
         try:
             from streamgraph2.llm.event_llm import extract_topics
             topics = await extract_topics(headlines)
@@ -302,7 +314,7 @@ async def extract_topics_endpoint(req: ExtractTopicsRequest):
             llm_error = str(exc)
             topics = []
     else:
-        llm_error = "GROQ_API_KEY not configured on server."
+        llm_error = MISSING_KEY_MESSAGE
         topics = []
 
     result = {
@@ -313,7 +325,7 @@ async def extract_topics_endpoint(req: ExtractTopicsRequest):
         "llm_error":      llm_error,
     }
     # Do not cache transient LLM failures as empty topics.
-    if llm_error is None:
+    if _usable(result):
         cache[key] = result
         _save_cache(cache)
     return {**result, "cached": False}
@@ -335,9 +347,10 @@ async def topic_analysis(req: TopicAnalysisRequest):
     """
     cache = _load_cache()
     slug  = req.topic.lower().replace(" ", "_")[:40]
-    key   = f"topic_analysis_{slug}_{req.start_date}_{req.end_date}"
+    key   = _for_model(f"topic_analysis_{slug}_{req.start_date}_{req.end_date}")
 
-    if key in cache:
+    # Topics sharing the same first 40 characters share a key, so compare the topic too.
+    if key in cache and _usable(cache[key]) and cache[key].get("topic") == req.topic:
         return {**cache[key], "cached": True}
 
     try:
@@ -393,17 +406,15 @@ async def topic_analysis(req: TopicAnalysisRequest):
            .tolist()
     )
 
-    from streamgraph2.data.config import GROQ_API_KEY
-
     brief: str
-    if GROQ_API_KEY:
+    if llm_ready():
         try:
             from streamgraph2.llm.event_llm import generate_narrative_analysis
             brief = await generate_narrative_analysis(req.topic, posts)
         except Exception as exc:
             brief = f"[Analysis unavailable: {exc}]"
     else:
-        brief = "[GROQ_API_KEY not configured — LLM brief unavailable]"
+        brief = f"[Analysis unavailable: {MISSING_KEY_MESSAGE}]"
 
     result = {
         "topic":          req.topic,
@@ -416,8 +427,9 @@ async def topic_analysis(req: TopicAnalysisRequest):
         "brief":          brief,
     }
 
-    cache[key] = result
-    _save_cache(cache)
+    if _usable(result):
+        cache[key] = result
+        _save_cache(cache)
 
     return {**result, "cached": False}
 

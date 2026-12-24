@@ -33,6 +33,13 @@ export function getGenerationLabel(item) {
       title: `Template text, not LLM output. ${describeFallbackReason(item.fallback_reason)}`,
     };
   }
+  if (generation === 'sample') {
+    return {
+      kind: 'template',
+      label: 'sample',
+      title: 'Built from the persona description while the live AI starts, not LLM output.',
+    };
+  }
   if (generation === 'template') {
     return {
       kind: 'template',
@@ -52,9 +59,11 @@ export function summarizeGeneration(generation) {
   if (reactions && typeof reactions === 'object') {
     const llm = Number(reactions.llm) || 0;
     const fallback = Number(reactions.fallback_template) || 0;
+    const sample = Number(reactions.sample) || 0;
     if (llm > 0) parts.push(`${llm} LLM`);
     if (fallback > 0) parts.push(`${fallback} template fallback`);
-    if (parts.length > 0) parts[parts.length - 1] += ` reaction${llm + fallback === 1 ? '' : 's'}`;
+    if (sample > 0) parts.push(`${sample} sample`);
+    if (parts.length > 0) parts[parts.length - 1] += ` reaction${llm + fallback + sample === 1 ? '' : 's'}`;
   }
   const out = [];
   if (parts.length > 0) out.push(parts.join(', '));

@@ -305,6 +305,7 @@ async def init_pool():
                 min_size=2,
                 max_size=10,
                 command_timeout=60,
+                timeout=15,  # an unreachable database must not hold up startup
             )
             async with _pool.acquire() as c:
                 await c.execute("SET search_path TO public")

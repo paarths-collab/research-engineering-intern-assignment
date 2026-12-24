@@ -191,8 +191,8 @@ export default function IntelligenceGraph({
             }
         });
 
-        network.on("doubleClick", () => {
-            if (cbRef.current) cbRef.current(null);
+        network.on("doubleClick", (params) => {
+            if (params.nodes.length === 0 && cbRef.current) cbRef.current(null);
         });
 
         networkRef.current = network;

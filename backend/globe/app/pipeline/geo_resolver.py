@@ -1,7 +1,7 @@
 """
 Layer 3 — LLM Geo Resolution
 Turns raw geo terms into precise, geocoded coordinates.
-Uses Groq (fast + cheap). Validates via Nominatim geocoding.
+Uses the fast LLM model. Validates via Nominatim geocoding.
 Caches results to avoid redundant calls.
 """
 import json
@@ -78,7 +78,6 @@ def _parse_location_response(content: str) -> Optional[str]:
 
 async def resolve_geo_for_candidate(
     candidate: GeoCandidate,
-    model: Optional[str] = None,
 ) -> Optional[ResolvedLocation]:
     """Resolve a single geo candidate to precise coordinates."""
     try:
@@ -97,7 +96,7 @@ async def resolve_geo_for_candidate(
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            model=model or settings.FAST_MODEL,
+            fast=True,
             temperature=0,
         )
         location_name = _parse_location_response(content)
@@ -128,8 +127,7 @@ async def resolve_geo_for_candidate(
         return resolved
 
     except Exception as e:
-        err = str(e)
-        if "429" in err or "rate_limit" in err.lower():
+        if getattr(e, "rate_limited", False):
             raise   # Let outer retry loop handle it
         logger.warning(f"Geo resolve error for '{candidate.title[:40]}': {e}")
         return None
@@ -167,12 +165,12 @@ async def resolve_all_candidates(
         await asyncio.sleep(2.0)  # 2s gap = ~30 RPM at free tier limit
         for attempt in range(3):
             try:
-                loc = await resolve_geo_for_candidate(candidate, settings.FAST_MODEL)
+                loc = await resolve_geo_for_candidate(candidate)
                 if loc is not None:
                     results.append((candidate, loc))
                 break
             except Exception as e:
-                if "429" in str(e) or "rate_limit" in str(e).lower():
+                if getattr(e, "rate_limited", False):
                     match = re.search(r"try again in (\d+(?:\.\d+)?)s", str(e))
                     wait = float(match.group(1)) + 2 if match else 15 * (attempt + 1)
                     logger.warning(f"Rate limit on geo resolve, waiting {wait:.1f}s (attempt {attempt+1}/3)")

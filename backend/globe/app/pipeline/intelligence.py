@@ -17,9 +17,6 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 settings = get_settings()
 
-_TOKEN_BUDGET = 80000   # Leave 20k buffer from 100k daily limit
-_tokens_used = 0
-
 
 def _format_news_context(bundle: NewsBundle) -> str:
     if not bundle.articles:
@@ -107,7 +104,7 @@ async def analyse_event(
     event: StructuredEvent,
     bundle: NewsBundle,
 ) -> NarrativeIntel:
-    """Run intelligence analysis for a single event via shared Groq SDK client."""
+    """Run intelligence analysis for a single event via the shared LLM client."""
     try:
         prompt = _build_intel_prompt(post, event, bundle)
         output = await request_chat_completion(
@@ -118,7 +115,6 @@ async def analyse_event(
                 },
                 {"role": "user", "content": prompt},
             ],
-            model=settings.PRIMARY_MODEL,
             temperature=0.1,
             max_tokens=1200,
         )
@@ -130,8 +126,7 @@ async def analyse_event(
         return intel
 
     except Exception as e:
-        err = str(e)
-        if "429" in err or "rate_limit" in err.lower() or "RateLimitError" in err:
+        if getattr(e, "rate_limited", False):
             raise   # Let outer retry loop handle it
         logger.warning(f"Intelligence analysis error: {e}")
         return NarrativeIntel(
@@ -149,15 +144,9 @@ async def analyse_all_events(
     events: List[StructuredEvent],
     bundles_map: dict[str, NewsBundle],
 ) -> List[NarrativeIntel]:
-    global _tokens_used
     results = []
 
     for event in events:
-        # Rough token budget guard (~700 tokens per call)
-        if _tokens_used > _TOKEN_BUDGET:
-            logger.warning(f"Token budget exhausted ({_tokens_used} used), skipping remaining events")
-            break
-
         post = posts_map.get(event.post_id)
         bundle = bundles_map.get(event.id, NewsBundle(event_id=event.id))
         if not post:
@@ -167,7 +156,6 @@ async def analyse_all_events(
             try:
                 intel = await analyse_event(post, event, bundle)
                 results.append(intel)
-                _tokens_used += 700  # Approximate per-call usage
                 await asyncio.sleep(6)  # TPM throttle
                 break
             except Exception as e:

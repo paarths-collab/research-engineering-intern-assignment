@@ -1,0 +1,1 @@
+{"narrative_id":"90_apnews.com","edges":[{"source":"sub::politics","target":"sub::democrats","sequence_index":1,"timestamp":null},{"source":"sub::democrats","target":"sub::neoliberal","sequence_index":2,"timestamp":null}]}

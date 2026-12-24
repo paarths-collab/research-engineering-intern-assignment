@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/apiClient.mjs";
+import { useBackend } from "@/lib/useBackend";
 import {
   ResponsiveContainer,
   BarChart,
@@ -9,15 +11,6 @@ import {
   Tooltip,
   Cell,
 } from "recharts";
-
-const MOCK_DATA = [
-  { subreddit: "r/politics", source_count: 120, score: 0.82 },
-  { subreddit: "r/worldnews", source_count: 95, score: 0.61 },
-  { subreddit: "r/geopolitics", source_count: 53, score: 0.53 },
-  { subreddit: "r/news", source_count: 47, score: 0.47 },
-  { subreddit: "r/conspiracy", source_count: 72, score: 0.91 },
-  { subreddit: "r/europe", source_count: 38, score: 0.38 },
-];
 
 const CustomTooltip = ({ active, payload }) => {
   if (active && payload?.length) {
@@ -41,22 +34,25 @@ const CustomTooltip = ({ active, payload }) => {
 export default function EchoScoreBar({ onSelect, subreddit: activeSubreddit, isMaximized = false }) {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const { version } = useBackend();
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const res = await fetch("/api/echo-scores");
+        const res = await apiFetch("/api/echo-scores");
         const json = await res.json();
         const arr = Array.isArray(json) ? json : (json.scores ?? json.data ?? []);
         setData(arr);
-      } catch {
-        setData(MOCK_DATA);
+        setError("");
+      } catch (err) {
+        setError(err.message);
       } finally {
         setLoading(false);
       }
     };
     fetchData();
-  }, []);
+  }, [version]);
 
   const handleBarClick = (entry) => {
     if (onSelect && entry?.subreddit) {
@@ -81,6 +77,8 @@ export default function EchoScoreBar({ onSelect, subreddit: activeSubreddit, isM
               Analyzing Diversity Vectors...
             </div>
           </div>
+        ) : error && data.length === 0 ? (
+          <p role="alert" className="p-4 text-xs text-white/50">{error}</p>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <BarChart

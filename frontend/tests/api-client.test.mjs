@@ -1,55 +1,37 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { apiFetch, setOperatorToken, hasOperatorToken, subscribeOperatorAccess } from '../lib/operatorAccess.mjs';
+import { apiFetch } from '../lib/apiClient.mjs';
 import { graphRequest } from '../lib/graphRequest.mjs';
 
 const originalFetch = globalThis.fetch;
 const originalLocation = globalThis.location;
-const token = 'test-token-' + 'x'.repeat(32);
 afterEach(() => {
   globalThis.fetch = originalFetch;
   globalThis.location = originalLocation;
-  setOperatorToken('');
 });
 
-test('writes require an in-memory token and public reads do not send it', async () => {
+test('writes go straight out without credentials', async () => {
   globalThis.location = { origin: 'http://localhost:3000' };
-  let calls = [];
+  const calls = [];
   globalThis.fetch = async (...args) => { calls.push(args); return new Response('{}'); };
-  await assert.rejects(apiFetch('/api/globe/pipeline/run', { method: 'POST' }), /Operator access/);
-  assert.equal(calls.length, 0);
-  let updates = 0;
-  const unsubscribe = subscribeOperatorAccess(() => updates++);
-  setOperatorToken(token);
-  await apiFetch('/api/globe/pipeline/run', { method: 'POST' });
-  assert.equal(calls[0][1].headers.get('Authorization'), `Bearer ${token}`);
+  await apiFetch('/api/perspective/simulate', { method: 'POST' });
+  assert.equal(new Headers(calls[0][1].headers).get('Authorization'), null);
+  assert.equal(calls[0][1].credentials, 'omit');
   assert.equal(calls[0][1].redirect, 'error');
-  await apiFetch('/api/globe/events/map');
-  assert.equal(calls[1][1].headers, undefined);
-  setOperatorToken('');
-  assert.equal(hasOperatorToken(), false);
-  assert.equal(updates, 2);
-  unsubscribe();
 });
 
-test('operator token never leaves for an unconfigured origin or non-API URL', async () => {
+test('writes never leave for an unconfigured origin or non-API URL', async () => {
   globalThis.location = { origin: 'https://narrative.example' };
-  setOperatorToken(token);
   globalThis.fetch = () => { throw new Error('must not reach fetch'); };
   for (const url of ['https://other.example/api/action', '//other.example/api/action', '/uploads/action']) {
     await assert.rejects(apiFetch(url, { method: 'POST' }), /same-origin API/);
   }
 });
 
-test('auth and work errors are actionable; bad token clears from memory', async () => {
+test('the daily limit message reaches the page', async () => {
   globalThis.location = { origin: 'https://narrative.example' };
-  setOperatorToken(token);
-  globalThis.fetch = async () => Response.json({ detail: 'Work budget exceeded' }, { status: 429 });
-  await assert.rejects(apiFetch('/api/perspective/simulate', { method: 'POST' }), /Work budget exceeded/);
-  assert.equal(hasOperatorToken(), true);
-  globalThis.fetch = async () => Response.json({ detail: 'A valid operator bearer token is required' }, { status: 401 });
-  await assert.rejects(apiFetch('/api/perspective/simulate', { method: 'POST' }), /valid operator/);
-  assert.equal(hasOperatorToken(), false);
+  globalThis.fetch = async () => Response.json({ detail: 'Daily AI limit reached. It resets at midnight UTC.' }, { status: 429 });
+  await assert.rejects(apiFetch('/api/perspective/simulate', { method: 'POST' }), /Daily AI limit reached/);
 });
 
 test('repeated simulation sends original context and drops derived work', () => {

@@ -9,7 +9,7 @@
 
 .perspective-page-header {
   flex-shrink: 0;
-  padding: 16px 24px 14px;
+  padding: 16px 24px 14px 72px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   background: rgba(0, 0, 0, 0.42);
 }
@@ -110,7 +110,7 @@
 /* Short viewports (e.g. 1024x768): give the canvas the space instead of the title. */
 @media (max-height: 820px) {
   .perspective-page-header {
-    padding: 8px 20px;
+    padding: 8px 20px 8px 72px;
   }
 
   .perspective-header-bar {
@@ -208,7 +208,7 @@
 .canvas-watermark {
   /* Decorative only: sits below the flow layer, never blocks clicks and sits away from the node area. */
   position: absolute;
-  left: 64px;
+  left: 160px;
   bottom: 12px;
   z-index: 0;
   display: flex;
@@ -764,6 +764,20 @@
   user-select: none;
 }
 
+.hint-example {
+  pointer-events: auto;
+  margin: 6px 0 14px;
+  padding: 9px 18px;
+  border: 1px solid rgba(255, 184, 0, 0.5);
+  background: rgba(255, 184, 0, 0.12);
+  color: #ffb800;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.hint-example:hover { background: rgba(255, 184, 0, 0.22); }
+
 .hint-icon {
   font-size: 40px;
   margin-bottom: 12px;
@@ -993,7 +1007,12 @@
 
 /* ReactFlow overrides */
 .react-flow__edge-path {
+  stroke: #6366f1 !important;
   stroke-width: 2 !important;
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #ffb800 !important;
 }
 
 .react-flow__controls-button {
@@ -1017,5 +1036,5 @@
 
 .canvas-flow-pane .react-flow__minimap:hover { opacity: 1; }
 
-.canvas-flow-pane .react-flow__controls { margin: 0 0 10px 10px; }
+.canvas-flow-pane .react-flow__controls { margin: 10px 0 0 10px; }
 

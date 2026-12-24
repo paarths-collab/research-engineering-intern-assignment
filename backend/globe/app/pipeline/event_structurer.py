@@ -2,7 +2,7 @@
 Layer 4 — Event Structuring (LLM Assisted)
 Extracts structured intelligence from a geo-validated post:
 event_type, key_entities, search_queries, secondary locations.
-Uses Groq openai/gpt-oss-20b for higher quality extraction.
+Uses the configured LLM for higher quality extraction.
 """
 import json
 import re
@@ -56,7 +56,6 @@ def _parse_structure_response(content: str) -> Optional[dict]:
 async def structure_event(
     candidate: GeoCandidate,
     location: ResolvedLocation,
-    model: str,
 ) -> Optional[StructuredEvent]:
     try:
         prompt = STRUCTURE_PROMPT.format(
@@ -68,7 +67,7 @@ async def structure_event(
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
             ],
-            model=model,
+            fast=True,
             temperature=0,
         )
         data = _parse_structure_response(content)
@@ -89,8 +88,7 @@ async def structure_event(
         return event
 
     except Exception as e:
-        err = str(e)
-        if "429" in err or "rate_limit" in err.lower() or "RateLimitError" in err:
+        if getattr(e, "rate_limited", False):
             raise   # Let outer retry loop handle it
         logger.warning(f"Event structure error: {e}")
         return None
@@ -119,7 +117,6 @@ def _get_cached_event(post_id: str) -> Optional[StructuredEvent]:
 async def structure_all_events(
     pairs: List[tuple[GeoCandidate, ResolvedLocation]],
 ) -> List[StructuredEvent]:
-    model = settings.FAST_MODEL
     events = []
     skipped = 0
 
@@ -134,7 +131,7 @@ async def structure_all_events(
         await asyncio.sleep(3)  # ~20 RPM stay under limit
         for attempt in range(3):
             try:
-                result = await structure_event(candidate, location, model)
+                result = await structure_event(candidate, location)
                 if result:
                     events.append(result)
                 break

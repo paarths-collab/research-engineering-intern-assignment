@@ -1,8 +1,10 @@
 "use client";
 
+import { useBackend } from '../../lib/useBackend';
 import { useEffect, useRef, useState } from 'react';
 import useGraphStore from '../store/graphStore';
 import { sourceLabel } from '../../lib/dataProvenance.mjs';
+import { boardIssue } from '../lib/connections.mjs';
 import {
   getCachedNewsPresets,
   getFallbackPersonaPresets,
@@ -12,14 +14,15 @@ import {
 } from '../services/perspectiveAPI';
 
 export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscussion, onAddDebate }) {
-  const { nodes, edges, debateRounds, setDebateRounds, resetGraph, deleteSelectedNodes, isSimulating, setSimulating, applySimulationResult } = useGraphStore();
-  const selectedCount = nodes.filter((n) => n.selected).length;
+  const { nodes, edges, debateRounds, setDebateRounds, resetGraph, deleteSelectedNodes, isSimulating, startSimulation, failSimulation, applySimulationResult } = useGraphStore();
+  const selectedCount = nodes.filter((n) => n.selected).length + edges.filter((e) => e.selected).length;
   const [openMenu, setOpenMenu] = useState(null);
   const [personaPresets, setPersonaPresets] = useState(() => getFallbackPersonaPresets());
   const [newsPresets, setNewsPresets] = useState([]);
   // 'loading' | 'ready' | 'unavailable' for each preset list; the persona list always has a built-in fallback.
   const [personaStatus, setPersonaStatus] = useState('loading');
   const [newsStatus, setNewsStatus] = useState('loading');
+  const { version } = useBackend();
   const [presetReloadKey, setPresetReloadKey] = useState(0);
   const [message, setMessage] = useState(null);
   const toolbarRef = useRef(null);
@@ -53,7 +56,7 @@ export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscu
     return () => {
       cancelled = true;
     };
-  }, [presetReloadKey]);
+  }, [presetReloadKey, version]);
 
   useEffect(() => {
     // Hydrate cached headlines after mount to keep SSR/CSR initial HTML identical.
@@ -80,7 +83,7 @@ export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscu
     return () => {
       cancelled = true;
     };
-  }, [presetReloadKey]);
+  }, [presetReloadKey, version]);
 
   const presetsLoading = personaStatus === 'loading' || newsStatus === 'loading';
   const presetsUnavailable = !presetsLoading && (personaStatus === 'unavailable' || newsStatus === 'unavailable' || newsStatus === 'empty');
@@ -90,73 +93,23 @@ export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscu
   };
 
   const handleSimulate = async () => {
-    const personas = nodes.filter(n => n.type === 'persona');
-    const news = nodes.filter(n => n.type === 'news');
-    const connectors = nodes.filter((n) => n.type === 'discussion' || n.type === 'debate');
-    const nodeById = new Map(nodes.map((n) => [n.id, n]));
-    const personaToConnectorCount = new Map();
-    const connectorToNews = new Set();
-    let hasDirectPersonaToNews = false;
-
-    edges.forEach((e) => {
-      const source = nodeById.get(e.source);
-      const target = nodeById.get(e.target);
-      if (!source || !target) return;
-
-      if (
-        (source.type === 'persona' && target.type === 'news') ||
-        (source.type === 'news' && target.type === 'persona')
-      ) {
-        hasDirectPersonaToNews = true;
-      }
-
-      if (
-        source.type === 'persona' &&
-        (target.type === 'discussion' || target.type === 'debate')
-      ) {
-        personaToConnectorCount.set(target.id, (personaToConnectorCount.get(target.id) || 0) + 1);
-      } else if (
-        target.type === 'persona' &&
-        (source.type === 'discussion' || source.type === 'debate')
-      ) {
-        personaToConnectorCount.set(source.id, (personaToConnectorCount.get(source.id) || 0) + 1);
-      }
-
-      if (
-        (source.type === 'discussion' || source.type === 'debate') && target.type === 'news'
-      ) {
-        connectorToNews.add(source.id);
-      } else if (
-        (target.type === 'discussion' || target.type === 'debate') && source.type === 'news'
-      ) {
-        connectorToNews.add(target.id);
-      }
-    });
-
-    const hasValidNormalFlow = personas.length >= 1 && news.length >= 1 && hasDirectPersonaToNews;
-    const hasValidDebateDiscussionFlow = connectors.length >= 1 && Array.from(personaToConnectorCount.entries()).some(
-      ([connectorId, personaCount]) => connectorToNews.has(connectorId) && personaCount >= 2
-    );
-
-    if (!hasValidNormalFlow && !hasValidDebateDiscussionFlow) {
-      setMessage({
-        kind: 'warn',
-        text: 'Connect your nodes first. Valid flows: 1) Normal: at least 1 Persona -> 1 News. 2) Debate/Discussion: at least 2 Personas -> Discussion/Debate -> News.',
-      });
+    const issue = boardIssue(nodes, edges);
+    if (issue) {
+      setMessage({ kind: 'warn', text: issue });
       return;
     }
     setMessage(null);
-    setSimulating(true);
+    const run = startSimulation();
     try {
       const result = await simulateGraph(nodes, edges, { debateRounds });
-      applySimulationResult(result);
+      applySimulationResult(result, run);
     } catch (e) {
       console.error(e);
+      if (!failSimulation(run)) return;
       setMessage({
         kind: 'error',
-        text: e.message || 'Simulation failed. Try again after checking operator access and backend availability.',
+        text: e.message || 'Simulation failed. Try again in a minute.',
       });
-      setSimulating(false);
     }
   };
 
@@ -330,12 +283,12 @@ export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscu
           className="delete-btn"
           onClick={deleteSelectedNodes}
           disabled={selectedCount === 0}
-          title="Delete selected nodes"
+          title="Delete selected cards or lines"
           suppressHydrationWarning
         >
           Delete Selected
         </button>
-        <button className="reset-btn" onClick={resetGraph} suppressHydrationWarning>Reset</button>
+        <button className="reset-btn" onClick={() => { setMessage(null); resetGraph(); }} suppressHydrationWarning>Reset</button>
       </div>
 
       {(message || isSimulating) && (
@@ -345,7 +298,7 @@ export default function PerspectiveToolbar({ onAddPersona, onAddNews, onAddDiscu
         >
           <span>
             {isSimulating
-              ? 'Contacting the backend… the first request after idle can take up to ~30s.'
+              ? 'The personas are reacting. This usually takes under a minute; you can keep editing the board.'
               : message.text}
           </span>
           {!isSimulating && (

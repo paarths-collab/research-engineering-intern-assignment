@@ -9,6 +9,10 @@ import ReactFlow, {
 import 'reactflow/dist/style.css';
 
 import useGraphStore from '../store/graphStore';
+import { forgetSaved } from '../../lib/backendWake.mjs';
+import { placeNode, separate } from '../lib/layout.mjs';
+import { resolveConnection } from '../lib/connections.mjs';
+import { exampleBoard } from '../services/perspectiveAPI';
 import PersonaNode from '../nodes/PersonaNode';
 import NewsNode from '../nodes/NewsNode';
 import DiscussionNode from '../nodes/DiscussionNode';
@@ -44,94 +48,22 @@ const generateNodeId = (existingNodes) => {
   return fallback;
 };
 
-// ---------------------------------------------------------------------------
-// Connection rules (mirrors the Simulate validator in PerspectiveToolbar.jsx):
-//   Persona -> News, Persona -> Discussion/Debate, Discussion/Debate -> News.
-// ---------------------------------------------------------------------------
-const CONNECTOR_TYPES = new Set(['discussion', 'debate']);
-const VALID_FLOWS_MESSAGE =
-  'Valid connections: Persona -> News, Persona -> Discussion/Debate, Discussion/Debate -> News.';
-
-const getConnectionIssue = (connection, nodes, edges) => {
-  if (!connection?.source || !connection?.target) return 'Drop on a connection handle (the circles on a node).';
-  if (connection.source === connection.target) return `A node cannot connect to itself. ${VALID_FLOWS_MESSAGE}`;
-
-  const source = nodes.find((n) => n.id === connection.source);
-  const target = nodes.find((n) => n.id === connection.target);
-  if (!source || !target) return VALID_FLOWS_MESSAGE;
-
-  const allowed =
-    (source.type === 'persona' && (target.type === 'news' || CONNECTOR_TYPES.has(target.type))) ||
-    (CONNECTOR_TYPES.has(source.type) && target.type === 'news');
-  if (!allowed) return `Cannot connect ${source.type} to ${target.type}. ${VALID_FLOWS_MESSAGE}`;
-
-  const duplicate = edges.some((e) => e.source === connection.source && e.target === connection.target);
-  if (duplicate) return 'These two nodes are already connected.';
-
-  return null;
-};
-
-// ---------------------------------------------------------------------------
-// Placement of newly added nodes inside the currently visible viewport.
-// ---------------------------------------------------------------------------
-const DEFAULT_NODE_SIZE = { width: 220, height: 150 };
-const PLACEMENT_GAP = 28;
-
-// Small per-type offsets (flow units) from the visible centre so types fan out naturally:
-// personas upper-left, connectors in the middle, news lower-right.
-const TYPE_OFFSETS = {
-  persona: { x: -300, y: -170 },
-  discussion: { x: -60, y: -40 },
-  debate: { x: 180, y: -40 },
-  news: { x: -60, y: 110 },
-};
-
-const rectsOverlap = (a, b, gap) =>
-  a.x < b.x + b.width + gap
-  && a.x + a.width + gap > b.x
-  && a.y < b.y + b.height + gap
-  && a.y + a.height + gap > b.y;
-
-const findFreePosition = (start, existingNodes, size = DEFAULT_NODE_SIZE) => {
-  const rects = existingNodes.map((n) => ({
-    x: n.position?.x ?? 0,
-    y: n.position?.y ?? 0,
-    width: n.width || DEFAULT_NODE_SIZE.width,
-    height: n.height || DEFAULT_NODE_SIZE.height,
-  }));
-
-  // Candidate grid cells ordered by distance from the preferred spot.
-  const stepX = size.width + PLACEMENT_GAP;
-  const stepY = size.height + PLACEMENT_GAP;
-  const cells = [];
-  for (let i = -5; i <= 5; i += 1) {
-    for (let j = -4; j <= 4; j += 1) cells.push([i, j]);
-  }
-  cells.sort((a, b) => (a[0] ** 2 + a[1] ** 2) - (b[0] ** 2 + b[1] ** 2) || b[1] - a[1] || a[0] - b[0]);
-
-  for (const [i, j] of cells) {
-    const candidate = { x: start.x + i * stepX, y: start.y + j * stepY, width: size.width, height: size.height };
-    if (!rects.some((r) => rectsOverlap(candidate, r, PLACEMENT_GAP / 2))) {
-      return { x: Math.round(candidate.x), y: Math.round(candidate.y) };
-    }
-  }
-  return { x: Math.round(start.x), y: Math.round(start.y) };
-};
-
-const FIT_VIEW_OPTIONS = { padding: 0.3, duration: 300, maxZoom: 1.1 };
+const FIT_VIEW_OPTIONS = { padding: 0.12, duration: 300, maxZoom: 1 };
 const MINIMAP_MIN_PANE_WIDTH = 900;
 const FIT_PENDING_MS = 4000;
 const NOTICE_MS = 6000;
-const TOAST_MS = 20000;
+const TOAST_MS = 8000;
 
 function Canvas() {
-  const { nodes, edges, onNodesChange, onEdgesChange, onConnect, addNode, deleteSelectedNodes, focusNode, simulationResult } = useGraphStore();
+  const { nodes, edges, onNodesChange, onEdgesChange, onConnect, addNode, deleteSelectedNodes, focusNode, simulationResult, loadBoard, setNodes } = useGraphStore();
   const reactFlowWrapper = useRef(null);
   const flowPaneRef = useRef(null);
   const rfInstance = useRef(null);
   const storeApi = useStoreApi();
   const { screenToFlowPosition, fitView } = useReactFlow();
   const pendingFitRef = useRef(0);
+  const pendingTidyRef = useRef(false);
+  const [exampleLoading, setExampleLoading] = useState(false);
   const [paneWidth, setPaneWidth] = useState(0);
   const [notice, setNotice] = useState(null);
   const noticeTimerRef = useRef(null);
@@ -162,6 +94,9 @@ function Canvas() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [deleteSelectedNodes]);
 
+  const board = useGraphStore((state) => state.board);
+  useEffect(() => { forgetSaved('POST', '/api/perspective/simulate'); }, [board]);
+
   // --- viewport / overlay helpers -----------------------------------------
   useEffect(() => {
     const el = flowPaneRef.current;
@@ -187,7 +122,13 @@ function Canvas() {
   // Reset the dismissed state whenever a new simulation result arrives, and auto-hide it later.
   useEffect(() => {
     setToastDismissed(false);
-    if (!simulationResult) return undefined;
+    if (!simulationResult) {
+      pendingTidyRef.current = false;
+      return undefined;
+    }
+    // Result cards are taller than the empty ones: make room, then frame the board.
+    pendingTidyRef.current = true;
+    pendingFitRef.current = Date.now() + FIT_PENDING_MS;
     const timer = setTimeout(() => setToastDismissed(true), TOAST_MS);
     return () => clearTimeout(timer);
   }, [simulationResult]);
@@ -200,108 +141,81 @@ function Canvas() {
 
   useEffect(() => {
     if (!pendingFitRef.current) return;
-    if (Date.now() > pendingFitRef.current) {
+    // A result can arrive while the tab is hidden and be measured much later, so it has no deadline.
+    if (!pendingTidyRef.current && Date.now() > pendingFitRef.current) {
       pendingFitRef.current = 0;
       return;
     }
     if (nodes.length === 0 || !nodes.every((n) => n.width && n.height)) return;
+    if (pendingTidyRef.current) {
+      pendingTidyRef.current = false;
+      const tidy = separate(nodes);
+      if (tidy !== nodes) {
+        pendingFitRef.current = Date.now() + FIT_PENDING_MS;
+        setNodes(tidy); // runs this effect again, then fits
+        return;
+      }
+    }
     pendingFitRef.current = 0;
     fitView(FIT_VIEW_OPTIONS);
-  }, [nodes, fitView]);
+  }, [nodes, fitView, setNodes]);
 
-  // Preferred spot for a new node: the centre of the visible canvas, offset a little per node type.
-  const getPlacement = useCallback((type) => {
+  const addCard = useCallback((type, data) => {
     const rect = flowPaneRef.current?.getBoundingClientRect();
-    const centre = rect && rect.width > 0 && rect.height > 0
-      ? screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
-      : { x: 400, y: 250 };
-    const offset = TYPE_OFFSETS[type] || { x: 0, y: 0 };
-    const start = { x: centre.x + offset.x, y: centre.y + offset.y };
-    return findFreePosition(start, useGraphStore.getState().nodes);
-  }, [screenToFlowPosition]);
+    const origin = rect?.width ? screenToFlowPosition({ x: rect.left + 80, y: rect.top + 80 }) : { x: 0, y: 0 };
+    const current = useGraphStore.getState().nodes;
+    addNode({ id: generateNodeId(current), type, position: placeNode(type, current, origin), data });
+    requestFit();
+  }, [addNode, requestFit, screenToFlowPosition]);
 
   const handleAddPersona = useCallback((preset) => {
-    const id = generateNodeId(nodes);
-    const count = nodes.filter(n => n.type === 'persona').length;
-    const safePreset = preset || {
+    const count = useGraphStore.getState().nodes.filter((n) => n.type === 'persona').length;
+    addCard('persona', preset || {
       label: `Persona ${count + 1}`,
-      description: 'Manually created persona. Edit traits and connect to discussion/debate, then to news.',
+      description: 'A general observer with no fixed community lens.',
       traits: ['generalist', 'observer'],
       ideology_vector: [0.5, 0.5, 0.5, 0.5],
-    };
-
-    addNode({
-      id,
-      type: 'persona',
-      position: getPlacement('persona'),
-      data: safePreset
     });
-    requestFit();
-  }, [nodes, addNode, getPlacement, requestFit]);
+  }, [addCard]);
+  const handleAddNews = useCallback((preset) => { if (preset) addCard('news', preset); }, [addCard]);
+  const handleAddDiscussion = useCallback(() => addCard('discussion', { label: 'Discussion' }), [addCard]);
+  const handleAddDebate = useCallback(() => addCard('debate', { label: 'Debate' }), [addCard]);
 
-  const handleAddNews = useCallback((preset) => {
-    if (!preset) return;
+  const handleLoadExample = async () => {
+    setExampleLoading(true);
+    try {
+      const { board } = useGraphStore.getState();
+      const example = await exampleBoard();
+      const now = useGraphStore.getState();
+      if (now.board !== board || now.nodes.length > 0) return; // cards were added meanwhile
+      loadBoard(example);
+      requestFit();
+    } catch (error) {
+      showNotice(error.message || 'The example could not be loaded.');
+    } finally {
+      setExampleLoading(false);
+    }
+  };
 
-    const id = generateNodeId(nodes);
-    addNode({
-      id,
-      type: 'news',
-      position: getPlacement('news'),
-      data: preset
-    });
-    requestFit();
-  }, [nodes, addNode, getPlacement, requestFit]);
-
-  const handleAddDiscussion = useCallback(() => {
-    const id = generateNodeId(nodes);
-    addNode({
-      id,
-      type: 'discussion',
-      position: getPlacement('discussion'),
-      data: {
-        label: 'Discussion'
-      }
-    });
-    requestFit();
-  }, [nodes, addNode, getPlacement, requestFit]);
-
-  const handleAddDebate = useCallback(() => {
-    const id = generateNodeId(nodes);
-    addNode({
-      id,
-      type: 'debate',
-      position: getPlacement('debate'),
-      data: {
-        label: 'Debate'
-      }
-    });
-    requestFit();
-  }, [nodes, addNode, getPlacement, requestFit]);
-
-  // --- connection validation -----------------------------------------------
-  const isValidConnection = useCallback((connection) => {
+  // --- connections ----------------------------------------------------------
+  const isValidConnection = useCallback(({ source, target }) => {
     const state = useGraphStore.getState();
-    return getConnectionIssue(connection, state.nodes, state.edges) === null;
+    return Boolean(resolveConnection(source, target, state.nodes, state.edges).connection);
   }, []);
 
-  // React Flow keeps connectionStatus / start / end handles in its store until after onConnectEnd runs,
-  // so a drop that was rejected can be explained here without extra bookkeeping.
-  const onConnectEnd = useCallback(() => {
+  // Dropping anywhere on a card works too, from either end. Anything refused is explained.
+  const onConnectEnd = useCallback((event) => {
     const { connectionStatus, connectionStartHandle, connectionEndHandle } = storeApi.getState();
-    if (connectionStatus !== 'invalid') return;
-
-    if (!connectionStartHandle || !connectionEndHandle) {
-      showNotice(`Connect from an output handle to an input handle. ${VALID_FLOWS_MESSAGE}`);
-      return;
-    }
-
-    const fromSource = connectionStartHandle.type === 'source';
-    const connection = fromSource
-      ? { source: connectionStartHandle.nodeId, target: connectionEndHandle.nodeId }
-      : { source: connectionEndHandle.nodeId, target: connectionStartHandle.nodeId };
+    if (connectionStatus === 'valid' || !connectionStartHandle) return;
+    const point = event.changedTouches?.[0] || event;
+    const card = document.elementFromPoint(point.clientX, point.clientY)?.closest('.react-flow__node');
+    const endId = card?.dataset.id || connectionEndHandle?.nodeId;
+    if (!endId || endId === connectionStartHandle.nodeId) return;
     const state = useGraphStore.getState();
-    showNotice(getConnectionIssue(connection, state.nodes, state.edges) || VALID_FLOWS_MESSAGE);
-  }, [storeApi, showNotice]);
+    const { connection, issue } = resolveConnection(connectionStartHandle.nodeId, endId, state.nodes, state.edges);
+    if (connection) onConnect(connection);
+    else showNotice(issue);
+  }, [storeApi, showNotice, onConnect]);
 
   const onContextMenu = useCallback((event) => {
     event.preventDefault();
@@ -376,7 +290,7 @@ function Canvas() {
 
     focusNode(nodeId);
     if (rfInstance.current?.setCenter) {
-      rfInstance.current.setCenter(target.position.x, target.position.y, { zoom: 1.05, duration: 350 });
+      rfInstance.current.setCenter(target.position.x + (target.width || 0) / 2, target.position.y + (target.height || 0) / 2, { zoom: 1.05, duration: 350 });
     }
   };
 
@@ -412,7 +326,7 @@ function Canvas() {
                 onClick={() => handlePanelCardClick(node.id)}
               >
                 <div className="side-card-title">{node.data?.label || node.id}</div>
-                {node.data?.description && <div className="side-card-sub">{node.data.description}</div>}
+                {node.data?.description && <div className="side-card-sub side-card-clamp">{node.data.description}</div>}
               </button>
             ))}
           </div>
@@ -455,7 +369,8 @@ function Canvas() {
               style: { stroke: '#6366f1', strokeWidth: 2 }
             }}
             fitView
-            fitViewOptions={{ padding: 0.3, maxZoom: 1.1 }}
+            fitViewOptions={{ padding: 0.12, maxZoom: 1 }}
+            minZoom={0.25}
             onContextMenu={onContextMenu}
             proOptions={{ hideAttribution: true }}
           >
@@ -481,7 +396,7 @@ function Canvas() {
                 }}
               />
             )}
-            <Controls style={{ background: '#0d0d14', border: '1px solid #1e1e2e', borderRadius: 8 }} />
+            <Controls position="top-left" style={{ background: '#0d0d14', border: '1px solid #1e1e2e', borderRadius: 8 }} />
           </ReactFlow>
 
           <div className="canvas-watermark" aria-hidden="true">
@@ -499,17 +414,14 @@ function Canvas() {
             <div className="empty-hint">
               <div className="hint-icon">⬡</div>
               <div className="hint-title">Perspective Simulator</div>
-              <div className="hint-text">Use either: Persona -&gt; News (normal) or 2+ Personas -&gt; Discussion/Debate -&gt; News.</div>
+              <div className="hint-text">See how different communities would react to the same headline.</div>
+              <button type="button" className="hint-example" onClick={handleLoadExample} disabled={exampleLoading}>
+                {exampleLoading ? 'Loading…' : 'Load an example board'}
+              </button>
               <div className="hint-steps">
-                <span>1. Add Persona nodes</span>
-                <span>→</span>
-                <span>2. Add News node (for normal) OR add Discussion/Debate node</span>
-                <span>→</span>
-                <span>3. Connect flow</span>
-                <span>→</span>
-                <span>4. Normal: Persona -&gt; News | Debate/Discussion: 2+ Personas -&gt; Discussion/Debate -&gt; News</span>
-                <span>→</span>
-                <span>5. Simulate</span>
+                <span>Or build one: add cards above, then drag from one card to another to connect them.</span>
+                <span>One view: Persona → News</span>
+                <span>Debate: 2+ Personas → Debate or Discussion → News</span>
               </div>
             </div>
           )}
@@ -582,12 +494,6 @@ function Canvas() {
 
           {!panelCollapsed && (
             <div className="side-panel-body">
-              {renderNodeStack('persona', 'Personas')}
-              {renderNodeStack('news', 'News Headlines')}
-              {renderNodeStack('analysis', 'Analysis')}
-              {renderNodeStack('discussion', 'Discussion')}
-              {renderNodeStack('debate', 'Debate')}
-
               {simulationResult && (
                 <section className="side-section">
                   <div className="side-section-head">
@@ -627,6 +533,11 @@ function Canvas() {
                   )}
                 </section>
               )}
+              {renderNodeStack('persona', 'Personas')}
+              {renderNodeStack('news', 'News Headlines')}
+              {renderNodeStack('analysis', 'Analysis')}
+              {renderNodeStack('discussion', 'Discussion')}
+              {renderNodeStack('debate', 'Debate')}
             </div>
           )}
         </aside>

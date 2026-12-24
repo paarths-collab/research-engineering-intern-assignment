@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { applyNodeChanges, applyEdgeChanges, addEdge } from 'reactflow';
+import { placeResult } from '../lib/layout.mjs';
 
 const ensureUniqueNodeId = (desiredId, existingNodes) => {
   const used = new Set(existingNodes.map((n) => n.id));
@@ -69,6 +70,7 @@ const useGraphStore = create((set, get) => ({
   isSimulating: false,
   simulationResult: null,
   debateRounds: 3,
+  board: 0, // changes when the board is cleared or replaced, so a late result is not applied to it
 
   onNodesChange: (changes) =>
     set({ nodes: applyNodeChanges(changes, get().nodes) }),
@@ -111,23 +113,41 @@ const useGraphStore = create((set, get) => ({
 
   deleteSelectedNodes: () => {
     const selectedIds = new Set(get().nodes.filter((n) => n.selected).map((n) => n.id));
-    if (selectedIds.size === 0) return;
+    if (selectedIds.size === 0 && !get().edges.some((e) => e.selected)) return;
 
     set({
       nodes: get().nodes.filter((n) => !selectedIds.has(n.id)),
-      edges: get().edges.filter((e) => !selectedIds.has(e.source) && !selectedIds.has(e.target)),
+      edges: get().edges.filter((e) => !e.selected && !selectedIds.has(e.source) && !selectedIds.has(e.target)),
     });
   },
 
   focusNode: (nodeId) =>
     set({
       nodes: get().nodes.map((n) => ({ ...n, selected: n.id === nodeId })),
+      edges: get().edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
     }),
 
   resetGraph: () =>
-    set({ nodes: [], edges: [], simulationResult: null }),
+    set({ nodes: [], edges: [], simulationResult: null, isSimulating: false, board: get().board + 1 }),
 
-  setSimulating: (v) => set({ isSimulating: v }),
+  loadBoard: ({ nodes, edges }) =>
+    set({ nodes, edges, simulationResult: null, isSimulating: false, board: get().board + 1 }),
+
+  setNodes: (nodes) => set({ nodes }),
+
+  /** Remember what was sent, so edits made while waiting survive the answer. */
+  startSimulation: () => {
+    const { nodes, edges, board } = get();
+    set({ isSimulating: true });
+    return { board, nodeIds: new Set(nodes.map((n) => n.id)), edgeIds: new Set(edges.map((e) => e.id)) };
+  },
+
+  /** False when the failed run belonged to a board that is gone. */
+  failSimulation: (run) => {
+    if (run.board !== get().board) return false;
+    set({ isSimulating: false });
+    return true;
+  },
 
   setDebateRounds: (v) => {
     const parsed = Number(v);
@@ -135,7 +155,8 @@ const useGraphStore = create((set, get) => ({
     set({ debateRounds: safe });
   },
 
-  applySimulationResult: (result) => {
+  applySimulationResult: (result, run = null) => {
+    if (run && run.board !== get().board) return;
     const rawNodes = Array.isArray(result.nodes) ? result.nodes : [];
     const rawEdges = Array.isArray(result.edges) ? result.edges : [];
     // Replace a requested connector only when exactly one output belongs to it.
@@ -166,13 +187,39 @@ const useGraphStore = create((set, get) => ({
       .map((node) => mergedNodes.get(node.id) || node));
 
     const keptIds = new Set(uniqueKeptNodes.map((n) => n.id));
-    const keptEdges = dedupeEdges(rawEdges.map((edge) => ({
-      ...edge,
-      source: replacements.get(edge.source) || edge.source,
-      target: replacements.get(edge.target) || edge.target,
-    })).filter((edge) => keptIds.has(edge.source) && keptIds.has(edge.target) && edge.source !== edge.target));
+    // A merged output's own edges go with it: the card already has the lines the user drew, and
+    // moving extra ones onto it would add personas to later runs that the user never connected.
+    const keptEdges = dedupeEdges(rawEdges.filter((edge) => keptIds.has(edge.source) && keptIds.has(edge.target)));
 
-    set({ nodes: uniqueKeptNodes, edges: keptEdges, simulationResult: result, isSimulating: false });
+    if (!run) {
+      set({ nodes: uniqueKeptNodes, edges: keptEdges, simulationResult: result, isSimulating: false });
+      return;
+    }
+
+    // The board stays editable while waiting: keep moves, additions and removals made since then.
+    const current = new Map(get().nodes.map((n) => [n.id, n]));
+    const removed = (id) => run.nodeIds.has(id) && !current.has(id);
+    const outputs = [];
+    const nodes = [];
+    uniqueKeptNodes.forEach((node) => {
+      const before = current.get(node.id);
+      if (before) nodes.push({ ...node, position: before.position, selected: before.selected });
+      else if (!removed(node.id) && !removed(node.data?.newsId)) outputs.push(node);
+    });
+    const present = new Set(nodes.map((n) => n.id));
+    current.forEach((node) => {
+      if (!run.nodeIds.has(node.id) && !present.has(node.id)) nodes.push(node);
+    });
+    outputs.forEach((node) => nodes.push({ ...node, position: placeResult(node, nodes) }));
+
+    const ids = new Set(nodes.map((n) => n.id));
+    const currentEdges = get().edges;
+    const currentEdgeIds = new Set(currentEdges.map((e) => e.id));
+    const edges = dedupeEdges([
+      ...keptEdges.filter((e) => !run.edgeIds.has(e.id) || currentEdgeIds.has(e.id)),
+      ...currentEdges.filter((e) => !run.edgeIds.has(e.id)),
+    ]).filter((e) => ids.has(e.source) && ids.has(e.target));
+    set({ nodes, edges, simulationResult: result, isSimulating: false });
   }
 }));
 

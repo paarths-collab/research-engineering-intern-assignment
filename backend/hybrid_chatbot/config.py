@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from llm_models import groq_model
+from llm_models import llm_config
 
 BACKEND_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = BACKEND_DIR.parent.parent
@@ -41,9 +41,10 @@ VECTOR_META_PATH = Path(os.getenv("HYBRID_VECTOR_META", DATA_DIR / "hybrid_vecto
 
 EMBED_MODEL_NAME = os.getenv("HYBRID_EMBED_MODEL", "disabled")
 
-LLM_BASE_URL = os.getenv("HYBRID_LLM_BASE_URL", "https://api.groq.com/openai/v1")
-LLM_API_KEY = os.getenv("HYBRID_LLM_API_KEY", os.getenv("GROQ_API_KEY", ""))
-LLM_MODEL = groq_model("HYBRID_LLM_MODEL", "LITE_MODEL", "LLM_MODEL")
+def chat_llm_config():
+    """Provider, key and model for answers (HYBRID_LLM_* override the shared settings)."""
+    return llm_config("HYBRID_LLM_MODEL", "LITE_MODEL", "LLM_MODEL",
+                      key_env="HYBRID_LLM_API_KEY", base_env="HYBRID_LLM_BASE_URL")
 
 # ── Dataset mapping (CSV -> SQL table) ───────────────────────────────────────
 CSV_TABLES: dict[str, str] = {

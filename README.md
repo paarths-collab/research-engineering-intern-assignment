@@ -24,7 +24,7 @@ Online discussions today are not purely organic — they are shaped by narrative
 
 ### 📈 Narrative Timeline
 - Flags volume spikes in the daily post series using z-scores.
-- Optionally drafts an explanation of the narratives behind a spike with an LLM (skipped when no Groq key is set).
+- Optionally drafts an explanation of the narratives behind a spike with an LLM (skipped when no LLM key is set).
 
 ### 🕸️ Ecosystem & Network Graph
 - Models information flow between subreddits.
@@ -32,7 +32,7 @@ Online discussions today are not purely organic — they are shaped by narrative
 
 ### 🎭 Perspective Simulation
 - An illustrative persona roleplay sandbox: personas react to a news event, and debate/discussion modes add multi-round exchanges.
-- Every output is labelled `simulated`. Reactions are either LLM-written or template fallbacks; rounds are always template-built. This is not observed community data and not a validated forecast of real audiences.
+- Every output is labelled `simulated`. Reactions and debate rounds are LLM-written, with labelled template fallbacks (rounds also use the template above 24 turns). This is not observed community data and not a validated forecast of real audiences.
 
 ### 🤖 Interactive Intelligence Console
 - **Dataset-grounded chat** (`/api/chatbot/query`): lexical token-overlap retrieval over text snippets generated from CSV rows, keyword-template SQL over a DuckDB snapshot of 12 CSVs, and deterministic answers for some ranking questions.
@@ -105,8 +105,8 @@ Online discussions today are not purely organic — they are shaped by narrative
 - **Processing**: Pandas, NumPy, PyArrow (Parquet)
 
 ### AI & LLM
-- **Clients**: direct OpenAI-compatible HTTP calls (chatbot, perspective), Groq SDK (globe), LiteLLM (streamgraph, polarize)
-- **Models**: Groq-hosted models, default `openai/gpt-oss-20b`
+- **Client**: every mounted module calls the OpenAI Chat Completions API through `backend/llm_models.py`
+- **Model**: `gpt-6.1-terra` by default; change it with `OPENAI_MODEL`. Groq still works with `LLM_PROVIDER=groq` and `GROQ_API_KEY`.
 - **Retrieval**: lexical token overlap and keyword-template SQL. No embeddings, vector store, or RAG framework on the mounted API.
 
 ### Deployment
@@ -131,11 +131,11 @@ uvicorn main:app --port 8000
 
 The interactive API docs are served at `http://localhost:8000/docs`.
 
-**Operator access.** Set `NARRATIVE_API_TOKEN` on the backend to a random secret of at least 32 characters. Enter that token using **Operator access** in the frontend before analysis or collection. The browser keeps it only in tab memory; reload clears it. Never put it in `NEXT_PUBLIC_*` variables, source files, or URLs. Without a valid server configuration, write requests return 503; missing or invalid bearer credentials return 401. Read-only dashboards remain public. Use HTTPS outside local development.
+**Public AI access.** AI features need no sign-in: any visitor can run them, and they use the server's LLM key. `AI_DAILY_LIMIT` sets how many AI requests the server accepts per UTC day across all visitors (default 200; `0` turns AI off). One request can make several LLM calls, requests that call no provider are not counted, and the count restarts when the server restarts. It limits requests, not money, so also set a budget with your LLM provider. Globe pipeline runs, which make many paid calls and replace the globe data, are off unless `GLOBE_PIPELINE_ENABLED=true`. `/diag` is hidden unless `DEBUG=true`.
 
-All API modules and Polar aliases share admission controls: 60 requests per client/module/minute, 10 operator work requests per minute across clients, and 2 active work requests. Each work request allows at most 32 downstream attempts, including retries and background work; no new attempt starts after 180 seconds. Provider calls have their own timeouts. Requests are capped at 256 KiB, with text and collection bounds. Perspective allows 64 nodes, 128 edges, 8 personas, 4 headlines, 12 persona/headline reactions, and 120 generated turns. Excess work returns 429; oversized bodies return 413 and invalid graph inputs return 422.
+All API modules and Polar aliases share admission controls: 60 requests per client/module/minute, 10 work requests per minute across clients, and 2 active work requests. Each work request allows at most 32 downstream attempts, including retries and background work; no new attempt starts after 180 seconds. Provider calls have their own timeouts. Requests are capped at 256 KiB, with text and collection bounds. Perspective allows 64 nodes, 128 edges, 8 personas, 4 headlines, 12 persona/headline reactions, and 120 generated turns. Excess work returns 429; oversized bodies return 413 and invalid graph inputs return 422.
 
-**Deployment constraint:** quotas, background slots, and pipeline locks are process-local. Run a single backend worker/instance. Serverless or horizontally scaled deployments need a shared admission store and job queue before enabling operator work. `FRONTEND_ORIGINS` controls cross-origin browser access (default: localhost and 127.0.0.1 on port 3000); CORS does not replace bearer authentication.
+**Deployment constraint:** quotas, background slots, and pipeline locks are process-local. Run a single backend worker/instance. Serverless or horizontally scaled deployments need a shared admission store and job queue before scaling out. `FRONTEND_ORIGINS` controls cross-origin browser access (default: localhost and 127.0.0.1 on port 3000); CORS does not stop requests made outside a browser.
 
 **Build the chatbot database (optional).** The API builds it on first use when it is missing. To build it ahead of time:
 
@@ -154,16 +154,25 @@ The default output is `data/hybrid_chatbot.duckdb`. `--force` rebuilds tables th
 (cd frontend && npm test && npm run build)
 ```
 
+**Backend cold starts.** On Render's free plan the backend can take a few minutes to wake. Until it answers, the frontend shows saved copies of real API responses from `frontend/public/snapshots/`, with a small status label, and then loads live data by itself. AI requests show a saved answer when there is one. Otherwise the AI panels show a labelled sample assembled in the browser from the saved data (`frontend/lib/sampleAnswers.mjs`); samples are not model output. Free-form chatbot questions wait for the backend. To refresh the saved copies:
+
+```bash
+cd frontend
+npm run snapshots          # public data from the deployed backend
+npm run snapshots -- --ai  # also saves AI answers (uses the backend's LLM key)
+```
+
 **Environment variables** (names only; `backend/.env` is loaded if present):
 
 | Area | Variables |
 |---|---|
-| Chatbot LLM | `HYBRID_LLM_API_KEY` or `GROQ_API_KEY`; `HYBRID_LLM_MODEL` (or `LITE_MODEL`, `LLM_MODEL`); `HYBRID_LLM_BASE_URL` |
+| LLM (all modules) | `OPENAI_API_KEY`, `OPENAI_MODEL`, `LLM_PROVIDER` (`openai` or `groq`; when empty, OpenAI is used if its key is set) |
+| Chatbot LLM overrides (optional) | `HYBRID_LLM_API_KEY`, `HYBRID_LLM_MODEL`, `HYBRID_LLM_BASE_URL` |
 | Chatbot data | `HYBRID_DATA_DIR` (or `DATA_PATH`, `DATA_DIR`); `HYBRID_SQL_DB` or `HYBRID_SQL_DB_PATH` (DuckDB file); `HYBRID_REBUILD_SQL=1` |
-| Perspective | `GROQ_API_KEY`, `PERSPECTIVE_GROQ_MODEL`, `GROQ_BASE_URL`, `PERSPECTIVE_GLOBE_API_URL` |
-| Globe | `GROQ_API_KEY`, `PRIMARY_MODEL`, `FAST_MODEL`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, `REDDIT_SUBREDDITS`, `NEWSAPI_KEY`, `NEWSDATA_KEY`, `GNEWS_KEY`, `TAVILY_API_KEY`, `CURRENTS_API_KEY` |
-| Streamgraph | `DATABASE_URL` (optional, CSV fallback when empty), `GROQ_API_KEY`, `LLM_MODEL` |
-| Server | `PORT`, `DATA_PATH`, `FRONTEND_ORIGINS` (comma-separated CORS allowlist), `NARRATIVE_API_TOKEN`, `RATE_LIMIT_MAX`, `WORK_LIMIT_MAX`, `RATE_LIMIT_WINDOW_SECONDS` |
+| Perspective | `PERSPECTIVE_GLOBE_API_URL` |
+| Globe | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, `REDDIT_SUBREDDITS`, `NEWSAPI_KEY`, `NEWSDATA_KEY`, `GNEWS_KEY`, `TAVILY_API_KEY`, `CURRENTS_API_KEY` |
+| Streamgraph | `DATABASE_URL` (optional, CSV fallback when empty) |
+| Server | `PORT`, `DATA_PATH`, `FRONTEND_ORIGINS` (comma-separated CORS allowlist), `AI_DAILY_LIMIT`, `GLOBE_PIPELINE_ENABLED`, `RATE_LIMIT_MAX`, `WORK_LIMIT_MAX`, `RATE_LIMIT_WINDOW_SECONDS` |
 
 **Health.**
 
@@ -238,8 +247,8 @@ This platform demonstrates how raw, chaotic social data can be transformed into 
 
 The existing production project is `research-engineering-intern-assignment-bc9l`, serving `https://narrativesignal.vercel.app`. Its Git deployment source and the existing Render service use `paarths-collab/research-engineering-intern-assignment`. This is a separate repository from the repair checkout's `NarrativeSignal` origin; integrate the current production branch before publishing so its hero/globe changes survive.
 
-Vercel builds the frontend only. The root `vercel.json` retains compatibility with a repository-root project using `@vercel/next`; a project with Root Directory `frontend` uses `frontend/vercel.json`. Both use the Next.js external API rewrite; neither deploys the legacy Python `api/index.py`. `frontend/deployment.json` supplies the verified existing Render origin for Git-based deployments, and server-side `BACKEND_API_URL` can override it. Local development defaults to localhost. Production browser requests use the same-origin `/api` proxy, and no operator token belongs in Vercel configuration.
+Vercel builds the frontend only. The root `vercel.json` retains compatibility with a repository-root project using `@vercel/next`; a project with Root Directory `frontend` uses `frontend/vercel.json`. Both use the Next.js external API rewrite; neither deploys the legacy Python `api/index.py`. `frontend/deployment.json` supplies the verified existing Render origin for Git-based deployments, and server-side `BACKEND_API_URL` can override it. Local development defaults to localhost. Production browser requests use the same-origin `/api` proxy.
 
-For the existing free Python Render service, retain its native runtime/start command and set `WEB_CONCURRENCY=1`, `DATA_PATH=./data`, `STREAMGRAPH2_DUCKDB_PATH=./data/streamgraph2.duckdb`, `LOG_DIR=./logs`, `NARRATIVE_BOOTSTRAP_NETWORK_DB=1`, `FRONTEND_ORIGINS=https://narrativesignal.vercel.app`, and a random `NARRATIVE_API_TOKEN` of at least 32 characters. Update these keys by merging with existing provider secrets, not replacing the service environment. The bootstrap flag imports bundled network CSVs before serving requests. Free runtime storage is ephemeral: collection history and caches reset on restarts/deployments. Bundled datasets remain available after rebuilding. Persistent collection history requires an explicitly approved paid disk migration using the Docker Blueprint.
+For the existing free Python Render service, retain its native runtime/start command and set `WEB_CONCURRENCY=1`, `DATA_PATH=./data`, `STREAMGRAPH2_DUCKDB_PATH=./data/streamgraph2.duckdb`, `LOG_DIR=./logs`, `NARRATIVE_BOOTSTRAP_NETWORK_DB=1`, `FRONTEND_ORIGINS=https://narrativesignal.vercel.app`, `OPENAI_API_KEY`, and optionally `AI_DAILY_LIMIT`. Update these keys by merging with existing provider secrets, not replacing the service environment. The bootstrap flag imports bundled network CSVs before serving requests. Free runtime storage is ephemeral: collection history and caches reset on restarts/deployments. Bundled datasets remain available after rebuilding. Persistent collection history requires an explicitly approved paid disk migration using the Docker Blueprint.
 
-Verify `/health`, chatbot health, all dashboard API reads, unauthenticated write rejection (401), and authenticated chatbot/simulation requests through the public frontend before treating a release as complete. Trigger a manual deploy only if Git auto-deploy did not already start one.
+Verify `/health`, chatbot health, all dashboard API reads, and chatbot/simulation requests through the public frontend before treating a release as complete. Trigger a manual deploy only if Git auto-deploy did not already start one.

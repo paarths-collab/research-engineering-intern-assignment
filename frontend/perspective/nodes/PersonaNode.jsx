@@ -32,7 +32,6 @@ export default function PersonaNode({ id, data, selected }) {
         </div>
       )}
       <Handle type="source" position={Position.Right} id="out" />
-      <Handle type="target" position={Position.Left} id="in" />
     </div>
   );
 }

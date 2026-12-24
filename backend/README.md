@@ -26,7 +26,7 @@ Each sub-app that fails to import is replaced with an empty `FastAPI()` and reco
    - A coverage or unavailability message when the SQL cannot answer.
    - An out-of-dataset message when neither the dataset nor the SQL is relevant and web search is off.
    - Optional web search (`web_search.py`: DuckDuckGo HTML results plus article text extraction).
-   - One LLM call (`llm_client.py`, OpenAI-compatible, Groq by default). If it fails, a labelled `fallback_template` answer is returned.
+   - One LLM call (`llm_client.py`, OpenAI by default). If it fails, a labelled `fallback_template` answer is returned.
 
 The DuckDB file is built by `build_db.py` or lazily by the API. Its date range is derived from the dated tables. It currently spans 2024-07-23 to 2025-02-18.
 
@@ -58,7 +58,7 @@ These files are not imported by `main.py` or by the chatbot pipeline. They are l
 
 ## Globe (`globe/`)
 
-- **Collection** (`app/pipeline/`). `ingestion.py` pulls recent posts from the subreddits in `REDDIT_SUBREDDITS` through asyncpraw. `news_correlator.py` searches Tavily, then NewsAPI, GNews, and NewsData. Geocoding and event analysis use Groq. `clustering` groups posts into events, and `orchestrator.py` runs the whole pipeline.
+- **Collection** (`app/pipeline/`). `ingestion.py` pulls recent posts from the subreddits in `REDDIT_SUBREDDITS` through asyncpraw. `news_correlator.py` searches Tavily, then NewsAPI, GNews, and NewsData. Geocoding and event analysis use the shared LLM client (`backend/llm_models.py`, OpenAI by default). `clustering` groups posts into events, and `orchestrator.py` runs the whole pipeline.
 - **Trigger.** Nothing schedules the pipeline. It runs only when `POST /api/globe/pipeline/run` (background) or `POST /api/globe/pipeline/run/sync` is called. `GET /api/globe/pipeline/status` reports the last run.
 - **Read routes.** `GET /api/globe/events/`, `/events/summary`, `/events/map`, `/events/{event_id}`. `GET /api/globe/health/` and `/health/detailed`.
 - **Analysis routes.** `POST /api/globe/events/news`, `/events/headline-analysis`, `/events/{event_id}/analyze`, `/events/ai-analysis`, `/events/{event_id}/news-analysis`, and `/events/{event_id}/ai-analysis`.
@@ -74,7 +74,7 @@ The simulator is an illustrative persona roleplay sandbox. Its output is labelle
 - Each reaction: `generation` (`llm` or `fallback_template`), `simulated`, `model` (LLM only), and `fallback_reason` (`missing_key`, `empty`, or `error`, fallback only).
 - Each round and turn: `generation: "template"` and `simulated: true`. Rounds never call an LLM.
 
-Reactions come from one sequential Groq call per persona, using `PERSPECTIVE_GROQ_MODEL`. The call is made only when `GROQ_API_KEY` is set. Before simulating, the service calls the Globe API at `PERSPECTIVE_GLOBE_API_URL` for news context. If that call fails, the simulation continues without it.
+Reactions come from one LLM call per persona through `backend/llm_models.py`, up to four at a time. The calls are made only when an LLM key is set. Before simulating, the service calls the Globe API at `PERSPECTIVE_GLOBE_API_URL` for news context. If that call fails, the simulation continues without it.
 
 Globe input provenance (`is_mock`, `data_source`, `data_notice`, `data_generated_at`) survives preset generation, analysis caches, and frontend caches. Input source labels are separate from the reaction's `simulated` label. Unrelated events are not added as supporting context. Connector outputs carry `generated_output` and `connectorIds`; the board retains all branches and reconciles a one-to-one result to its requested connector. Derived connectors are excluded from subsequent simulation inputs.
 
@@ -101,18 +101,18 @@ Globe input provenance (`is_mock`, `data_source`, `data_notice`, `data_generated
 
 Run commands are in the root README.
 
-## Operator access and work admission
+## Public access and work admission
 
-`api_security.py` wraps the unified API and standalone chatbot. All unsafe methods under `/api`, including `/api/polar` aliases, network, stream, Globe and Perspective, require `Authorization: Bearer <NARRATIVE_API_TOKEN>`. The token must be at least 32 characters; unset/weak configuration fails closed with 503. `/diag` also requires authentication. GET/HEAD dashboards are public, and every API module is rate limited. CORS applies `FRONTEND_ORIGINS` and does not allow credentialed wildcard access.
+`api_security.py` wraps the unified API and standalone chatbot. AI and analysis requests are public. `AI_DAILY_LIMIT` (default 200, `0` turns AI off) caps the requests per UTC day that call a provider, across all visitors; past it, work returns 429 with `Retry-After` set to midnight UTC. The count is in memory and restarts with the process. Globe pipeline runs return 403 unless `GLOBE_PIPELINE_ENABLED=true`, and `/diag` returns 404 unless `DEBUG=true`. Every API module is rate limited. CORS applies `FRONTEND_ORIGINS` and does not allow credentialed wildcard access.
 
-Defaults: `RATE_LIMIT_MAX=60` per client/module, `WORK_LIMIT_MAX=10` across authenticated work requests and client addresses, `RATE_LIMIT_WINDOW_SECONDS=60`, and 2 active work requests. Polar aliases share one bucket. State expires and client buckets are capped. Forwarded IP headers are not used by this middleware. Configure your trusted proxy separately; counters, locks and slots require one worker/instance. Shared persistent admission and a queue are required before horizontal or serverless scaling.
+Defaults: `RATE_LIMIT_MAX=60` per client/module, `WORK_LIMIT_MAX=10` across work requests and client addresses, `RATE_LIMIT_WINDOW_SECONDS=60`, and 2 active work requests. Polar aliases share one bucket. State expires and client buckets are capped. Forwarded IP headers are not used by this middleware. Configure your trusted proxy separately; counters, locks and slots require one worker/instance. Shared persistent admission and a queue are required before horizontal or serverless scaling.
 
 Work requests are capped at 256 KiB of actual received JSON, 8,000 characters per string, 512 array items, 128 object keys, and 12 levels of nesting. A shared, locked context budget permits 32 downstream attempts and stops starting new attempts after 180 seconds. Sync threads and async child tasks share it; provider retries and fallbacks consume it too. LLM SDK automatic retries are disabled and LLM outputs/timeouts are bounded. Reddit SDK HTTP attempts and automatic HTTP redirects also reserve a unit before each attempt. Background tasks retain the active slot through completion; budget failure marks collection jobs failed rather than publishing a complete result. HTTP spike jobs use deterministic supervision so CrewAI's internal calls cannot bypass the budget. These controls do not apply to independently launched CLI jobs.
 
 Perspective validates graph expansion before any context/provider lookup: 64 nodes, 128 edges, unique identifiers, 8 personas, 4 headlines, 12 reactions, and 120 turns. News preset requests allow 1–30 entries. The frontend sends original inputs on repeated runs, excluding generated text. Globe collection scans at most 8 subreddits × 30 posts, reuses at most 240 stored posts, resolves at most 12 candidates, and correlates at most 8 structured events. Existing caches and persisted datasets remain available to public reads.
 
-The frontend's **Operator access** control holds the token only in tab memory and attaches it only to same-origin API writes or an explicitly configured backend origin. Analysis failures show server errors; rejected writes are never automatically retried against alternate origins. Tokens never belong in public environment variables, browser storage, query parameters, or logs. Use HTTPS for nonlocal traffic.
+The frontend sends work only to the same-origin API or an explicitly configured backend origin, without credentials. Analysis failures show server errors; rejected writes are never automatically retried against alternate origins.
 
-`tests/test_api_security.py` covers mount/alias protection, global work admission, chunked body limits, background concurrency, quota expiry, and atomic provider budgets. Perspective and frontend regressions cover graph expansion and credential forwarding.
+`tests/test_api_security.py` covers public mounts and aliases, the daily limit, global work admission, chunked body limits, background concurrency, quota expiry, and atomic provider budgets. Perspective and frontend regressions cover graph expansion and request origins.
 
 The existing free native Render service can keep its Python runtime and start command. Set `WEB_CONCURRENCY=1`, `DATA_PATH=./data`, `STREAMGRAPH2_DUCKDB_PATH=./data/streamgraph2.duckdb`, `LOG_DIR=./logs`, and `NARRATIVE_BOOTSTRAP_NETWORK_DB=1`. This flag runs the network database CSV bootstrap in the unified lifespan and verifies all required tables before startup succeeds. Native free storage is ephemeral; the optional paid Docker Blueprint supplies persistence. Keep existing provider secrets when updating deployment environment variables.

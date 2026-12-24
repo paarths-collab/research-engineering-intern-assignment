@@ -1,9 +1,12 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
+import { apiFetch } from '../../lib/apiClient.mjs';
+import { forgetSaved } from '../../lib/backendWake.mjs';
+import { useBackend } from '../../lib/useBackend';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import NarrativeTimelineChart from "@/components/stream/NarrativeTimelineChart";
 
 const ACCENT = "#FFB800";
@@ -13,7 +16,7 @@ const BG     = "#0a0806";
 
 function addDays(dateStr, n) {
   const d = new Date(dateStr);
-  d.setDate(d.getDate() + n);
+  d.setUTCDate(d.getUTCDate() + n); // same dates in every time zone
   return d.toISOString().slice(0, 10);
 }
 
@@ -74,7 +77,7 @@ function TopicCard({ topic, isSelected, onClick }) {
         {topic.subreddits?.map(s => (
           <span key={s} className="text-[9px] font-mono px-1.5 py-0.5"
             style={{ background: "rgba(255,184,0,0.07)", color: ACCENT, border: "1px solid rgba(255,184,0,0.15)" }}>
-            r/{s}
+            r/{String(s).replace(/^r\//i, "")}
           </span>
         ))}
       </div>
@@ -117,6 +120,9 @@ export default function StreamPage() {
   const [analysisError,   setAnalysisError]   = useState(null);
   const [analysis,        setAnalysis]        = useState(null);
 
+  const { version } = useBackend();
+  const topicsRequest    = useRef(0); // only the newest click may fill the page
+  const analysisRequest  = useRef(0);
   const topicsSectionRef = useRef(null);
   const briefSectionRef  = useRef(null);
 
@@ -124,9 +130,9 @@ export default function StreamPage() {
   useEffect(() => {
     apiFetch("/api/stream/api/timeline-volume")
       .then(r => r.json())
-      .then(d => { setVolumeData(d); setLoading(false); })
+      .then(d => { setVolumeData(d); setChartError(null); setLoading(false); })
       .catch(() => { setChartError("Failed to load timeline data."); setLoading(false); });
-  }, []);
+  }, [version]);
 
   const spikes         = volumeData?.spikes || [];
   const criticalSpikes  = spikes.filter(s => (s.post_count || 0) >= 100);
@@ -137,6 +143,10 @@ export default function StreamPage() {
 
   // Stage 1: date click → extract topics
   const handleDateClick = useCallback(async (dateStr) => {
+    const request = ++topicsRequest.current;
+    analysisRequest.current += 1;
+    setAnalysisLoading(false);
+    forgetSaved("POST", "/api/stream/api/extract-topics", "/api/stream/api/topic-analysis");
     setSelectedDate(dateStr);
     setTopics(null);
     setTopicsError(null);
@@ -152,21 +162,23 @@ export default function StreamPage() {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (request !== topicsRequest.current) return;
       setTopics(data.topics || []);
       if (data.llm_error) {
         setTopicsError(data.llm_error);
       }
       setTimeout(() => topicsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
     } catch (e) {
-      setTopicsError(e.message || "Topic extraction failed.");
+      if (request === topicsRequest.current) setTopicsError(e.message || "Topic extraction failed.");
     } finally {
-      setTopicsLoading(false);
+      if (request === topicsRequest.current) setTopicsLoading(false);
     }
   }, []);
 
   // Stage 2: topic click → narrative analysis
   const handleTopicClick = useCallback(async (topicStr) => {
     if (!selectedDate) return;
+    const request = ++analysisRequest.current;
     setSelectedTopic(topicStr);
     setAnalysis(null);
     setAnalysisError(null);
@@ -183,12 +195,13 @@ export default function StreamPage() {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
+      if (request !== analysisRequest.current) return;
       setAnalysis(data);
       setTimeout(() => briefSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
     } catch (e) {
-      setAnalysisError(e.message || "Analysis failed.");
+      if (request === analysisRequest.current) setAnalysisError(e.message || "Analysis failed.");
     } finally {
-      setAnalysisLoading(false);
+      if (request === analysisRequest.current) setAnalysisLoading(false);
     }
   }, [selectedDate]);
 
@@ -250,7 +263,7 @@ export default function StreamPage() {
                   Loading narrative data…
                 </span>
               </div>
-            ) : chartError ? (
+            ) : chartError && !volumeData ? (
               <div className="h-full flex items-center justify-center">
                 <p className="text-xs text-white/30">{chartError}</p>
               </div>
@@ -288,7 +301,7 @@ export default function StreamPage() {
 
         {/* ── Section 2: Detected Topics ──────────────── */}
         <AnimatePresence>
-          {(topicsLoading || topics !== null) && (
+          {(topicsLoading || topicsError || topics !== null) && (
             <motion.section key="topics" ref={topicsSectionRef}
               initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
               transition={{ duration: 0.2 }}
@@ -334,7 +347,7 @@ export default function StreamPage() {
 
         {/* ── Section 3: Intelligence Brief ───────────── */}
         <AnimatePresence>
-          {(analysisLoading || analysis) && (
+          {(analysisLoading || analysisError || analysis) && (
             <motion.section key="brief" ref={briefSectionRef}
               initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
               transition={{ duration: 0.2, delay: 0.05 }}>
@@ -373,7 +386,7 @@ export default function StreamPage() {
                     <div className="p-4" style={{ background: "rgba(0,0,0,0.3)", border: `1px solid ${GOLD}10` }}>
                       <div className="prose prose-invert prose-sm max-w-none"
                         style={{ "--tw-prose-headings": GOLD, "--tw-prose-body": "rgba(255,255,255,0.78)" }}>
-                        <ReactMarkdown>{analysis.brief}</ReactMarkdown>
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{analysis.brief}</ReactMarkdown>
                       </div>
                     </div>
 
@@ -382,7 +395,7 @@ export default function StreamPage() {
                         { l: "Posts Analyzed", v: analysis.total_posts },
                         { l: "Top Community",  v: analysis.top_subreddits?.[0]?.[0] ? `r/${analysis.top_subreddits[0][0]}` : "—" },
                         { l: "Top Source",     v: analysis.top_domains?.[0]?.[0] || "—" },
-                        { l: "Bridge Authors", v: analysis.bridge_authors?.length ?? 0 },
+                        { l: "Bridge Authors", v: analysis.bridge_authors?.length ?? "—" },
                       ].map(({ l, v }) => (
                         <div key={l} className="flex flex-col items-center py-3"
                           style={{ background: `${GOLD}05`, border: `1px solid ${GOLD}10` }}>
@@ -399,7 +412,7 @@ export default function StreamPage() {
                           {analysis.top_subreddits.map(([sub, cnt]) => (
                             <div key={sub} className="flex items-center gap-1.5 px-2.5 py-1"
                               style={{ background: `${ACCENT}07`, border: `1px solid ${ACCENT}18` }}>
-                              <span className="text-[10px]" style={{ color: ACCENT }}>r/{sub}</span>
+                              <span className="text-[10px]" style={{ color: ACCENT }}>r/{String(sub).replace(/^r\//i, "")}</span>
                               <span className="text-[9px] text-white/25">{cnt}</span>
                             </div>
                           ))}

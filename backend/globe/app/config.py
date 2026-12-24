@@ -24,11 +24,7 @@ class Settings(BaseSettings):
     MIN_ENGAGEMENT_SCORE: int = 200
 
     # ── LLM ──────────────────────────────────────────────────
-    GROQ_API_KEY: str = ""
-    ANTHROPIC_API_KEY: str = ""
-    OPENAI_API_KEY: str = ""
-    PRIMARY_MODEL: str = "openai/gpt-oss-20b"
-    FAST_MODEL: str = "openai/gpt-oss-20b"
+    # Provider, key and model come from llm_models.py (OPENAI_API_KEY, PRIMARY_MODEL, FAST_MODEL).
 
     # ── News APIs ────────────────────────────────────────────
     NEWSAPI_KEY: str = ""

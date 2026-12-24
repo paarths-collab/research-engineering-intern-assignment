@@ -1,6 +1,6 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
+import { apiFetch } from '../../lib/apiClient.mjs';
 
 import { useState } from "react";
 
@@ -138,7 +138,7 @@ function AnswerPanel({ result, error }) {
     <div className="h-full p-4 overflow-auto">
       {error ? <p className="text-sm text-red-300">{error}</p> : null}
       {!result && !error ? <p className="text-sm text-white/50">Ask a query to get a grounded response.</p> : null}
-      {result?.answer ? <p className="text-sm leading-relaxed text-white/85 whitespace-pre-wrap">{result.answer}</p> : null}
+      {result?.answer ? <p className="text-sm leading-relaxed text-white/85 whitespace-pre-wrap">{String(result.answer || "").replace(/\*\*/g, "")}</p> : null}
     </div>
   );
 }

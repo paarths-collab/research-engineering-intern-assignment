@@ -1,5 +1,5 @@
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
+import { apiFetch } from '../../lib/apiClient.mjs';
 import { graphRequest } from '../../lib/graphRequest.mjs';
 import { dataProvenance } from '../../lib/dataProvenance.mjs';
 
@@ -34,7 +34,7 @@ export function getFallbackPersonaPresets() {
   return FALLBACK_PERSONA_PRESETS.map((item) => ({ ...item }));
 }
 
-function sanitizeNewsPresets(raw) {
+export function sanitizeNewsPresets(raw) {
   return raw
     .map((n) => {
       const label = String(n?.label || '').trim();
@@ -76,7 +76,7 @@ function setCachedNewsPresets(items) {
   }
 }
 
-function sanitizePersonaPresets(raw) {
+export function sanitizePersonaPresets(raw) {
   return raw
     .map((p) => {
       const label = String(p?.subreddit || p?.name || p?.label || '').trim();
@@ -247,4 +247,34 @@ export async function simulateGraph(nodes, edges, options = {}) {
     },
     'Simulate perspective graph'
   );
+}
+
+/** A ready-made debate. Fixed ids keep the request identical, so its answer can be bundled. */
+export function buildExampleBoard(personas, news) {
+  const pick = (label) => personas.find((item) => item.label === label);
+  const left = pick('r/politics') || personas[0];
+  const right = pick('r/Conservative') || personas.find((item) => item !== left);
+  const headline = news.find((item) => !item.is_mock) || news[0];
+  if (!left || !right || !headline) throw new Error('The example needs the headline list. Try again in a moment.');
+  const node = (id, type, x, y, data) => ({ id, type, position: { x, y }, data });
+  const edge = (id, source, target, sourceHandle, targetHandle) =>
+    ({ id, source, target, sourceHandle, targetHandle, type: 'smoothstep', animated: true });
+  return {
+    nodes: [
+      node('example-left', 'persona', 0, 0, left),
+      node('example-right', 'persona', 0, 180, right),
+      node('example-debate', 'debate', 320, 60, { label: 'Debate' }),
+      node('example-news', 'news', 680, 30, headline),
+    ],
+    edges: [
+      edge('example-1', 'example-left', 'example-debate', 'out', 'in-left'),
+      edge('example-2', 'example-right', 'example-debate', 'out', 'in-left'),
+      edge('example-3', 'example-debate', 'example-news', 'out-right', 'left'),
+    ],
+  };
+}
+
+export async function exampleBoard() {
+  const [personas, news] = await Promise.all([loadPersonaPresets(), loadNewsPresets(20)]);
+  return buildExampleBoard(personas.items, news.items);
 }

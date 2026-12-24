@@ -1,6 +1,9 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
+import { apiFetch } from "@/lib/apiClient.mjs";
+import { forgetSaved } from "@/lib/backendWake.mjs";
+import { useBackend } from "@/lib/useBackend";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, LabelList } from "recharts";
 
 const ACCENT = "#FFB800";
@@ -10,6 +13,9 @@ export default function KeywordSearch({ onSearch, viewMode = "spread", externalS
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState(null);
+  const [error, setError] = useState("");
+  const { version } = useBackend();
+  const latest = useRef(0);
 
   const displayStats = results?.keyword_stats || externalStats || [];
   const displaySources = results?.top_sources || externalSources || [];
@@ -19,23 +25,32 @@ export default function KeywordSearch({ onSearch, viewMode = "spread", externalS
     e?.preventDefault();
     if (query.length < 2) return;
 
+    const request = ++latest.current;
     setLoading(true);
+    setError("");
     const modeToFetch = specificMode || viewMode;
     try {
-      const res = await fetch(`/api/network/intelligence/search?q=${encodeURIComponent(query)}&mode=${modeToFetch}`);
+      const res = await apiFetch(`/api/network/intelligence/search?q=${encodeURIComponent(query.trim().toLowerCase())}&mode=${modeToFetch}`);
       if (res.ok) {
         const data = await res.json();
+        if (request !== latest.current) return;
         setResults(data);
         if (onSearch) onSearch(data);
       }
     } catch (err) {
       console.error("Search failed:", err);
+      if (request === latest.current) setError(err.message || "Search failed.");
     } finally {
-      setLoading(false);
+      if (request === latest.current) setLoading(false);
     }
   };
 
+  useEffect(() => () => { latest.current += 1; }, []); // drop a search still running on unmount
+
   const handleClear = () => {
+    latest.current += 1;
+    setLoading(false);
+    forgetSaved("GET", "/api/network/intelligence/search");
     setQuery("");
     setResults(null);
     if (onSearch) onSearch(null);
@@ -45,7 +60,7 @@ export default function KeywordSearch({ onSearch, viewMode = "spread", externalS
     if (query.length >= 2 && results) {
         handleSearch(null, viewMode);
     }
-  }, [viewMode]);
+  }, [viewMode, version]); // version: live results replace saved ones
 
   return (
     <div className="flex flex-col gap-4 p-4">
@@ -76,6 +91,8 @@ export default function KeywordSearch({ onSearch, viewMode = "spread", externalS
           </button>
         )}
       </form>
+
+      {error && <p role="alert" className="text-[10px] text-red-300">{error}</p>}
 
       {/* Results Summary */}
       <AnimatePresence>

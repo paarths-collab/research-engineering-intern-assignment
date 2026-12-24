@@ -1,5 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
+import { apiFetch } from "@/lib/apiClient.mjs";
+import { useBackend } from "@/lib/useBackend";
 import EchoScoreBar from "@/components/polar/EchoScoreBar";
 import SimilarityHeatmap from "@/components/polar/SimilarityHeatmap";
 import PolarizeTreemap from "@/components/polar/PolarizeTreemap";
@@ -98,15 +100,16 @@ export default function PolarizePage() {
   const [selected, setSelected] = useState("politics");
   const [aiOpen, setAiOpen] = useState(false);
   const [maximized, setMaximized] = useState(null);
+  const { version } = useBackend();
 
   useEffect(() => {
-    fetch("/api/subreddits")
+    apiFetch("/api/subreddits")
       .then(res => res.json())
       .then(data => {
         if (data.subreddits) setSubreddits(["all", ...data.subreddits]);
       })
       .catch(err => console.error("Failed to load subreddits", err));
-  }, []);
+  }, [version]);
 
   const PANELS = {
     echo: { title: "Media Diversity Signal", badge: "INTEL_METRIC", accentColor: "#FFB800" },

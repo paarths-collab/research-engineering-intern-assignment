@@ -27,22 +27,20 @@ export default function NewsNode({ id, data, selected }) {
       </div>
       <div className="node-title">{data.label}</div>
       <div className="node-description" role="status">
-        {sourceLabel(data)}{data.data_generated_at ? ` · ${data.data_generated_at}` : ''}
+        {sourceLabel(data)}{data.data_generated_at ? ` · ${String(data.data_generated_at).slice(0, 10)}` : ''}
         {data.data_notice && <div>{data.data_notice}</div>}
         {data.globe_context_is_mock && <div>Supporting Globe context includes demo sample events.</div>}
       </div>
       {data.description && (
-        <div className="node-description">{data.description}</div>
+        <div className="node-description node-clamp">{data.description}</div>
       )}
       {data.analysis_summary && (
         <div className="node-analysis">
           {data.simulated && <SimulationBadge data={data} />} {data.analysis_summary}
         </div>
       )}
-      <Handle type="source" position={Position.Bottom} id="out" />
-      <Handle type="target" position={Position.Top} id="in" />
       <Handle type="target" position={Position.Left} id="left" />
-      <Handle type="target" position={Position.Right} id="right" />
+      <Handle type="source" position={Position.Bottom} id="out" isConnectable={false} className="handle-quiet" />
     </div>
   );
 }

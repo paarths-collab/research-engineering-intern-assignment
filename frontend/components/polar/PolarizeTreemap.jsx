@@ -1,27 +1,9 @@
 "use client";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as d3 from "d3";
+import { apiFetch } from "@/lib/apiClient.mjs";
+import { useBackend } from "@/lib/useBackend";
 import SourceDetailModal from "./SourceDetailModal";
-
-const MOCK_DATA = {
-  name: "Media Ecosystem",
-  children: [
-    {
-      name: "News",
-      children: [
-        { name: "nytimes.com", loc: 120, p_sub: 0.18, p_global: 0.05, narratives: ["Election coverage", "Foreign policy", "Economic policy"] },
-        { name: "cnn.com", loc: 85, p_sub: 0.12, p_global: 0.04, narratives: ["Breaking news", "Political analysis", "U.S. elections"] },
-        { name: "foxnews.com", loc: 90, p_sub: 0.14, p_global: 0.04, narratives: ["Conservative viewpoints", "Immigration", "Economy"] },
-        { name: "bbc.com", loc: 70, p_sub: 0.10, p_global: 0.06, narratives: ["Global news", "UK politics", "International relations"] },
-        { name: "washingtonpost.com", loc: 60, p_sub: 0.09, p_global: 0.03, narratives: ["White House reporting", "Investigations", "Democracy"] },
-      ],
-    },
-    { name: "Blogs", children: [{ name: "medium.com", loc: 30, p_sub: 0.05, p_global: 0.01, narratives: ["Tech updates", "Personal stories"] }, { name: "substack.com", loc: 45, p_sub: 0.08, p_global: 0.02, narratives: ["Independent journalism", "Opinion pieces", "Culture"] }] },
-    { name: "Advocacy", children: [{ name: "eff.org", loc: 40, p_sub: 0.04, p_global: 0.001, narratives: ["Digital rights", "Privacy", "Censorship"] }, { name: "aclu.org", loc: 35, p_sub: 0.03, p_global: 0.002, narratives: ["Civil liberties", "Legal action", "Human rights"] }] },
-    { name: "Research", children: [{ name: "pewresearch.org", loc: 25, p_sub: 0.03, p_global: 0.005, narratives: ["Social trends", "Demographics", "Public opinion"] }, { name: "brookings.edu", loc: 20, p_sub: 0.02, p_global: 0.004, narratives: ["Public policy", "Economics", "Governance"] }] },
-    { name: "Government", children: [{ name: "whitehouse.gov", loc: 15, p_sub: 0.02, p_global: 0.002, narratives: ["Executive orders", "Press briefs", "Policy announcements"] }, { name: "cdc.gov", loc: 10, p_sub: 0.01, p_global: 0.010, narratives: ["Public health", "Guidelines", "Data"] }] },
-  ],
-};
 
 const CATEGORY_COLORS = {
   News: "#FFB800",
@@ -36,6 +18,8 @@ export default function PolarizeTreemap({ subreddit = "politics" }) {
   const containerRef = useRef(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const { version } = useBackend();
   const [selectedSource, setSelectedSource] = useState(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [currentView, setCurrentView] = useState("root");
@@ -55,34 +39,29 @@ export default function PolarizeTreemap({ subreddit = "politics" }) {
     return () => obs.disconnect();
   }, []);
 
-  const fetchData = useCallback(async (sub) => {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/treemap/${sub}`);
-      if (res.ok) {
-        const json = await res.json();
-        // Backend returns { name, children } hierarchical structure
-        if (json && json.children && json.children.length > 0) {
-          setData(json);
-          setLoading(false);
-          return;
-        }
-      }
-    } catch (e) {
-      // Fall through to mock
-    }
-    // Fallback: use mock but tag the sub for re-render triggering
-    setData({ ...MOCK_DATA, sub });
-    setLoading(false);
-  }, []);
-
   useEffect(() => {
-    if (subreddit) {
-      fetchData(subreddit);
-      setCurrentView("root");
-      setCurrentCategory(null);
-    }
-  }, [subreddit, fetchData]);
+    setCurrentView("root");
+    setCurrentCategory(null);
+    setData(null);
+    setLoading(true);
+  }, [subreddit]);
+
+  // Runs again when live data replaces a snapshot, without leaving the open category.
+  useEffect(() => {
+    if (!subreddit) return undefined;
+    let stale = false;
+    apiFetch(`/api/treemap/${subreddit}`)
+      .then((res) => res.json())
+      .then((json) => {
+        if (stale) return;
+        if (!json?.children?.length) throw new Error(`No sources recorded for ${subreddit}.`);
+        setData(json);
+        setError("");
+      })
+      .catch((err) => { if (!stale) setError(err.message); })
+      .finally(() => { if (!stale) setLoading(false); });
+    return () => { stale = true; };
+  }, [subreddit, version]);
 
   useEffect(() => {
     if (!data || !svgRef.current || dimensions.width === 0) return;
@@ -236,10 +215,14 @@ export default function PolarizeTreemap({ subreddit = "politics" }) {
       </div>
 
       <div ref={containerRef} className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+        {!data && (
+          <p role="status" className="p-4 text-xs text-white/50">{loading ? "Loading sources..." : error}</p>
+        )}
         <svg ref={svgRef} className="block w-full" />
       </div>
 
       <SourceDetailModal
+        key={subreddit}
         source={selectedSource}
         isOpen={isModalOpen}
         subreddit={subreddit}

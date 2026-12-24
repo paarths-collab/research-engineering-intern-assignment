@@ -59,7 +59,7 @@ def load_cache():
         )
     logger.info(f"Loaded {len(_geo_cache)} cached structured events by hash.")
 
-async def process_batch(posts: List[RawPost], model: str) -> List[StructuredEvent]:
+async def process_batch(posts: List[RawPost]) -> List[StructuredEvent]:
     if not posts: return []
     
     prompt = "Analyze the following geopolitical news headlines.\n"
@@ -75,7 +75,7 @@ async def process_batch(posts: List[RawPost], model: str) -> List[StructuredEven
                 messages=[
                     {"role": "user", "content": prompt},
                 ],
-                model=model,
+                fast=True,
                 temperature=0,
                 max_tokens=1024,
             )
@@ -119,7 +119,7 @@ async def process_batch(posts: List[RawPost], model: str) -> List[StructuredEven
                 
         except Exception as e:
             err = str(e)
-            if "429" in err or "rate_limit" in err.lower():
+            if getattr(e, "rate_limited", False):
                 match = re.search(r"try again in (\d+(?:\.\d+)?)s", err)
                 wait = float(match.group(1)) + 2 if match else 15 * (attempt + 1)
                 logger.warning(f"Rate limit on batch structurer, waiting {wait:.1f}s (attempt {attempt+1}/3)")
@@ -132,7 +132,6 @@ async def process_batch(posts: List[RawPost], model: str) -> List[StructuredEven
 
 async def batch_structure_posts(posts: List[RawPost]) -> List[StructuredEvent]:
     load_cache()
-    model = settings.FAST_MODEL
     
     final_events = []
     to_process = []
@@ -162,7 +161,7 @@ async def batch_structure_posts(posts: List[RawPost]) -> List[StructuredEvent]:
     for i in range(0, len(to_process), batch_size):
         batch = to_process[i:i+batch_size]
         await asyncio.sleep(3) # safe delay
-        results = await process_batch(batch, model)
+        results = await process_batch(batch)
         final_events.extend(results)
         
     logger.info(f"Batch execution complete. Extracted {len(final_events)} structured events.")

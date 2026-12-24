@@ -147,7 +147,8 @@ class TestPipelineEndpoints:
             data = response.json()
             assert data["status"] == "idle"
 
-    def test_pipeline_trigger(self, client):
+    def test_pipeline_trigger(self, client, monkeypatch):
+        monkeypatch.setenv("GLOBE_PIPELINE_ENABLED", "true")
         # run_pipeline is stubbed: TestClient executes background tasks, and the
         # real pipeline would hit the network and the database.
         run_mock = AsyncMock()

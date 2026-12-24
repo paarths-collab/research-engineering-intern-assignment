@@ -1,5 +1,5 @@
 """
-llm_engine.py — Structured narrative synthesis via Groq API.
+llm_engine.py — Structured narrative synthesis via the configured LLM.
 
 The LLM receives ONLY structured JSON metrics.
 It does NOT:
@@ -10,13 +10,11 @@ It does NOT:
 It translates structured metrics into a readable intelligence brief.
 """
 
-from api_security import consume_provider_call
 import json
 from typing import Dict, List
 
-from litellm import acompletion
+from llm_models import chat_completion, llm_config
 
-from streamgraph2.data.config import GROQ_API_KEY, LLM_MODEL
 from streamgraph2.data import db
 
 
@@ -30,16 +28,11 @@ async def generate_smart_search_query(representative_posts: list) -> str:
     (Example: "Trump signs reciprocal tariffs executive order")
     Do not include quotes or extra text.
     """
-    consume_provider_call()
-    response = await acompletion(
-        num_retries=0, timeout=45.0,
-        model=LLM_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        max_tokens=30,
-        temperature=0.3,
-        api_key=GROQ_API_KEY
+    text = await chat_completion(
+        [{"role": "user", "content": prompt}], config=llm_config("LLM_MODEL"),
+        max_tokens=60, temperature=0.3,
     )
-    return response.choices[0].message.content.strip().strip('"').strip("'")
+    return text.strip('"').strip("'")
 
 
 def _build_prompt(payload: Dict) -> str:
@@ -86,7 +79,7 @@ async def generate_brief(
     skip_db_save: bool = False
 ) -> str:
     """
-    Build structured payload, call Groq (openai/gpt-oss-20b), store result.
+    Build structured payload, call the configured LLM, store result.
     Returns brief text.
     """
     # Attach top catalysts to each topic
@@ -103,16 +96,10 @@ async def generate_brief(
         "sentiment"   : sentiment,
     }
 
-    consume_provider_call()
-    response = await acompletion(
-        num_retries=0, timeout=45.0,
-        model=LLM_MODEL,
-        messages=[{"role": "user", "content": _build_prompt(payload)}],
-        max_tokens=1200,
-        api_key=GROQ_API_KEY
+    brief_text = await chat_completion(
+        [{"role": "user", "content": _build_prompt(payload)}],
+        config=llm_config("LLM_MODEL"), max_tokens=1200,
     )
-
-    brief_text = response.choices[0].message.content.strip()
     if not skip_db_save:
         await db.save_brief(job_id, brief_text)
     return brief_text

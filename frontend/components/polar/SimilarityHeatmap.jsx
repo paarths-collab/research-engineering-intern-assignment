@@ -1,26 +1,19 @@
 "use client";
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/apiClient.mjs";
+import { useBackend } from "@/lib/useBackend";
 import { ResponsiveHeatMap } from "@nivo/heatmap";
-
-const SUBS = ["r/politics", "r/Conservative", "r/Liberal", "r/Anarchism", "r/PoliticalDiscussion", "r/Republican", "r/Democrats", "r/neoliberal", "r/socialism", "r/worldpolitics"];
-
-// Generate a symmetric mock 10x10 matrix
-const MOCK_DATA = SUBS.map((rowId, i) => ({
-  id: rowId,
-  data: SUBS.map((colId, j) => ({
-    x: colId,
-    y: i === j ? Math.floor(15 + Math.random() * 10) : Math.floor(Math.random() * 80),
-  })),
-}));
 
 export default function SimilarityHeatmap() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const { version } = useBackend();
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const res = await fetch("/api/similarity");
+        const res = await apiFetch("/api/similarity");
         const json = await res.json();
         if (Array.isArray(json) && json.length > 0) {
           setData(json);
@@ -32,16 +25,17 @@ export default function SimilarityHeatmap() {
           }));
           setData(formatted);
         } else {
-          setData(MOCK_DATA);
+          throw new Error("No similarity data returned.");
         }
-      } catch {
-        setData(MOCK_DATA);
+        setError("");
+      } catch (err) {
+        setError(err.message);
       } finally {
         setLoading(false);
       }
     };
     fetchData();
-  }, []);
+  }, [version]);
 
   return (
     <div className="h-full flex flex-col p-4 bg-[#0a0806]/40">
@@ -52,6 +46,8 @@ export default function SimilarityHeatmap() {
               Mapping Source Overlap...
             </div>
           </div>
+        ) : error && data.length === 0 ? (
+          <p role="alert" className="p-4 text-xs text-white/50">{error}</p>
         ) : (
           <ResponsiveHeatMap
             data={data}

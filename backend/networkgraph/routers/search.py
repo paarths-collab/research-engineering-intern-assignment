@@ -1,12 +1,11 @@
-from api_security import consume_provider_call
 import os
 import hashlib
 import logging
-import httpx
 from collections import defaultdict, Counter
 from typing import Optional, Annotated
 from fastapi import APIRouter, Query, HTTPException
 
+from llm_models import LLMError, MISSING_KEY_MESSAGE, chat_completion, llm_config, llm_ready
 from networkgraph.database import get_db
 from networkgraph.routers.utils import (
     NODE_COLORS, EDGE_COLORS, _edge_width, MAX_DOMAINS_PER_SUB, MAX_AUTHORS_PER_SUB
@@ -16,8 +15,6 @@ from networkgraph.models.schemas import AnalyzeNodeRequest, AnalyzeNodeResponse
 log = logging.getLogger("sntis.search")
 router = APIRouter()
 
-GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "openai/gpt-oss-20b"
 
 def _build_node_prompt(node_type: str, node_id: str, ctx: Optional[dict]) -> str:
     if not isinstance(ctx, dict):
@@ -32,24 +29,16 @@ def _build_node_prompt(node_type: str, node_id: str, ctx: Optional[dict]) -> str
 
 @router.post("/analyze", response_model=AnalyzeNodeResponse, summary="AI node intelligence brief")
 async def analyze_node(req: AnalyzeNodeRequest):
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise HTTPException(503, "GROQ_API_KEY not configured.")
+    if not llm_ready():
+        raise HTTPException(503, MISSING_KEY_MESSAGE)
     prompt = _build_node_prompt(req.node_type, req.node_id, req.context_data)
     try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            consume_provider_call()
-            resp = await client.post(
-                GROQ_API_URL,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={"model": GROQ_MODEL, "max_tokens": 1000, "messages": [{"role": "user", "content": prompt}]},
-            )
-            resp.raise_for_status()
-            raw = resp.json()["choices"][0]["message"]["content"].strip()
-            return AnalyzeNodeResponse(analysis=raw, risk_level="Analyzed", key_points=[])
-    except Exception as e:
-        log.error("AI Error: %s", e)
-        raise HTTPException(502, f"AI Error: {e}")
+        raw = await chat_completion(
+            [{"role": "user", "content": prompt}], config=llm_config("FAST_MODEL"), max_tokens=1000,
+        )
+    except LLMError as exc:
+        raise HTTPException(502, str(exc))
+    return AnalyzeNodeResponse(analysis=raw, risk_level="Analyzed", key_points=[])
 
 @router.get("/search")
 def search_intelligence(

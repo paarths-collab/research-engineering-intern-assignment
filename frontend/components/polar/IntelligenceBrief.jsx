@@ -1,16 +1,24 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
-import { useEffect, useState, useCallback } from "react";
+import { apiFetch } from '../../lib/apiClient.mjs';
+import { forgetSaved, isSample } from '../../lib/backendWake.mjs';
+import { useEffect, useRef, useState, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 export default function IntelligenceBrief({ subreddit = "politics" }) {
   const [brief, setBrief] = useState("");
+  const [sample, setSample] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
 
-  useEffect(() => { setBrief(""); setError(""); }, [subreddit]);
+  const currentSubreddit = useRef(subreddit);
+  useEffect(() => {
+    currentSubreddit.current = subreddit;
+    setBrief(""); setError(""); setLoading(false);
+    return () => forgetSaved("POST", "/api/intelligence-brief");
+  }, [subreddit]);
 
   const fetchBrief = useCallback(async () => {
     setLoading(true);
@@ -21,11 +29,13 @@ export default function IntelligenceBrief({ subreddit = "politics" }) {
         body: JSON.stringify({ subreddit }),
       });
       const json = await res.json();
+      if (currentSubreddit.current !== subreddit) return;
+      setSample(isSample(res));
       setBrief(json.brief || "No brief returned.");
     } catch (err) {
-      setError(err.message || "Brief generation failed.");
+      if (currentSubreddit.current === subreddit) setError(err.message || "Brief generation failed.");
     } finally {
-      setLoading(false);
+      if (currentSubreddit.current === subreddit) setLoading(false);
     }
   }, [subreddit]);
 
@@ -37,7 +47,7 @@ export default function IntelligenceBrief({ subreddit = "politics" }) {
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 border border-[#1d4ed8]/30 px-2 py-1">
             <span className="w-1.5 h-1.5 bg-[#3b82f6] rounded-full" />
-            <span className="text-[9px] font-mono text-[#3b82f6]">{brief ? "AI GENERATED" : "BRIEF"}</span>
+            <span className="text-[9px] font-mono text-[#3b82f6]">{!brief ? "BRIEF" : sample ? "SAMPLE" : "AI GENERATED"}</span>
           </div>
           <button
             onClick={() => setExpanded(!expanded)}
@@ -54,7 +64,7 @@ export default function IntelligenceBrief({ subreddit = "politics" }) {
           }`}
       >
         {error && <p role="alert" className="mb-3 text-sm text-red-300">{error}</p>}
-        {!brief && !loading && !error && <p className="text-sm text-slate-400">Generate a brief using operator access.</p>}
+        {!brief && !loading && !error && <p className="text-sm text-slate-400">Generate a brief for this community.</p>}
         {loading ? (
           <div className="flex items-center gap-3 py-8">
             <div className="w-4 h-4 border border-[#3b82f6] border-t-transparent rounded-full animate-spin flex-shrink-0" />
@@ -64,7 +74,7 @@ export default function IntelligenceBrief({ subreddit = "politics" }) {
           </div>
         ) : (
           <div className="prose-intelligence">
-            <ReactMarkdown
+            <ReactMarkdown remarkPlugins={[remarkGfm]}
               components={{
                 h1: ({ children }) => (
                   <h1 className="text-base font-mono font-bold text-white tracking-wider uppercase mb-4 pb-2 border-b border-[#1f1f23]">

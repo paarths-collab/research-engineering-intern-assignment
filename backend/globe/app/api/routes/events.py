@@ -4,6 +4,7 @@ from typing import Optional
 from datetime import date, datetime, timezone
 import asyncio
 import json
+import os
 import xml.etree.ElementTree as ET
 from urllib.parse import quote_plus
 from pathlib import Path
@@ -13,6 +14,7 @@ import hashlib
 from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.llm.client import request_chat_completion
+from llm_models import MISSING_KEY_MESSAGE, llm_ready
 
 def load_latest_output():
     """Load latest pipeline output when pipeline deps are available."""
@@ -223,7 +225,8 @@ def _project_root() -> Path:
 
 
 def _analysis_cache_path() -> Path:
-    return _project_root() / "data" / "ai_cache.json"
+    data_dir = os.getenv("DATA_PATH")
+    return (Path(data_dir) if data_dir else _project_root() / "data") / "ai_cache.json"
 
 
 def _load_analysis_cache() -> dict:
@@ -563,8 +566,8 @@ async def headline_analysis_workflow(
     Input can include pre-scraped articles from frontend and optionally triggers
     fresh scraping to enrich context before generating the intelligence report.
     """
-    if not settings.GROQ_API_KEY:
-        raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured on server.")
+    if not llm_ready():
+        raise HTTPException(status_code=503, detail=MISSING_KEY_MESSAGE)
 
     seed_records: list[dict] = [a.model_dump() for a in payload.scraped_articles]
 
@@ -675,8 +678,7 @@ Rules:
         report = (
             await request_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                max_tokens=1000,
+                max_tokens=2000,
                 temperature=0.2,
             )
         ).strip()
@@ -747,8 +749,8 @@ async def event_analysis_workflow(
         ),
     }
 
-    if not settings.GROQ_API_KEY:
-        raise HTTPException(503, "GROQ_API_KEY not configured on server.")
+    if not llm_ready():
+        raise HTTPException(503, MISSING_KEY_MESSAGE)
 
     prompt = f"""You are a senior event intelligence analyst.
 Produce a deep intelligence report for this event using Reddit + news context, with explicit sentiment decomposition.
@@ -785,8 +787,7 @@ Rules:
         report = (
             await request_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                max_tokens=900,
+                max_tokens=1500,
                 temperature=0.2,
             )
         ).strip()
@@ -825,14 +826,14 @@ async def get_event_detail(event_id: str):
 @router.post("/ai-analysis")
 async def global_ai_analysis():
     """
-    Comprehensive Groq-powered intelligence report across all current events.
+    Comprehensive LLM-powered intelligence report across all current events.
     Synthesises Reddit signal, news sources, risk levels and impact scores.
     """
     data   = load_latest_output() or _mock_data_payload()
     events = data.get("events", [])
 
-    if not settings.GROQ_API_KEY:
-        raise HTTPException(503, "GROQ_API_KEY not configured on server.")
+    if not llm_ready():
+        raise HTTPException(503, MISSING_KEY_MESSAGE)
 
     # Build compact event digest
     digest = []
@@ -885,8 +886,7 @@ Use plain text. Bold headers with **. Bullet points with -."""
         raw = (
             await request_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                max_tokens=900,
+                max_tokens=1500,
                 temperature=0.25,
             )
         ).strip()
@@ -908,7 +908,7 @@ async def event_news_analysis(
 ):
     """
     For a single event:
-    1. Groq generates 4 full topic sentences from Reddit discussion context.
+    1. The LLM generates 4 full topic sentences from Reddit discussion context.
     2. All news scrapers run in parallel:
        - Tavily (AI search) → NewsAPI → GNews → NewsData.io  (API scrapers)
        - Google News RSS  (fallback / supplemental)
@@ -928,12 +928,12 @@ async def event_news_analysis(
     # Include any news already attached to the event from the pipeline run
     pipeline_news = event.get("news_sources") or []
 
-    groq_available = bool(settings.GROQ_API_KEY)
+    llm_available = llm_ready()
     topic_sentences: list = []
     search_queries:  list = []
-    topic_sentences_source = "groq_llm"
+    topic_sentences_source = "llm"
 
-    if groq_available:
+    if llm_available:
         prompt = f"""You are a news intelligence analyst.
 Based on this global event being discussed on Reddit, generate exactly 4 distinct topic sentences.
 
@@ -954,7 +954,6 @@ Return ONLY the 4 sentences, one per line, no numbering, no bullets, no extra te
             raw = (
                 await request_chat_completion(
                     messages=[{"role": "user", "content": prompt}],
-                    model="openai/gpt-oss-20b",
                     max_tokens=260,
                     temperature=0.3,
                 )
@@ -966,7 +965,7 @@ Return ONLY the 4 sentences, one per line, no numbering, no bullets, no extra te
             # Use title + first topic sentence as search queries
             search_queries = list(dict.fromkeys([title] + topic_sentences[:2]))
         except Exception as e:
-            logger.warning("Groq topic generation failed: %s", e)
+            logger.warning("LLM topic generation failed: %s", e)
 
     if not topic_sentences:
         # Canned template text, not model output or reporting.
@@ -1086,7 +1085,7 @@ Return ONLY the 4 sentences, one per line, no numbering, no bullets, no extra te
 @router.post("/{event_id}/ai-analysis")
 async def event_ai_analysis(event_id: str):
     """
-    Groq-powered focused intelligence brief for a single event.
+    LLM-powered focused intelligence brief for a single event.
     Uses all available event context: location, risk, sentiment, Reddit metrics,
     news sources, summary and strategic implications.
     """
@@ -1105,8 +1104,8 @@ async def event_ai_analysis(event_id: str):
     reddit       = event.get("reddit_metrics") or {}
     news_titles  = [ns.get("title", "") for ns in (event.get("news_sources") or [])[:4]]
 
-    if not settings.GROQ_API_KEY:
-        raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured on server.")
+    if not llm_ready():
+        raise HTTPException(status_code=503, detail=MISSING_KEY_MESSAGE)
 
     prompt = f"""You are a senior geopolitical intelligence analyst.
 Write a focused but deep intelligence assessment for this single event, with explicit sentiment dynamics.
@@ -1143,8 +1142,7 @@ If evidence is weak or conflicting, explicitly note uncertainty and confidence l
         report = (
             await request_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model="openai/gpt-oss-20b",
-                max_tokens=520,
+                max_tokens=1000,
                 temperature=0.2,
             )
         ).strip()

@@ -1,0 +1,1 @@
+{"narrative_id":"85_politico.com","edges":[{"source":"sub::neoliberal","target":"sub::democrats","sequence_index":1,"timestamp":null},{"source":"sub::democrats","target":"sub::politics","sequence_index":2,"timestamp":null}]}

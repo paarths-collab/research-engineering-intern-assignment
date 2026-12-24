@@ -70,7 +70,7 @@ def client():
 @pytest.fixture
 def isolated(monkeypatch):
     """Stub every side-effect the events routes could have (network, LLM, DB, cache file)."""
-    monkeypatch.setattr(events_routes, "settings", SimpleNamespace(GROQ_API_KEY="test-key"))
+    monkeypatch.setattr(events_routes, "llm_ready", lambda: True)
     monkeypatch.setattr(
         events_routes, "request_chat_completion", AsyncMock(return_value="stub report")
     )
@@ -186,14 +186,14 @@ class TestNoPipelineOutput:
         assert_mock(body)
 
     def test_news_analysis_template_topics_are_marked(self, client, no_output_dir, monkeypatch):
-        monkeypatch.setattr(events_routes, "settings", SimpleNamespace(GROQ_API_KEY=""))
+        monkeypatch.setattr(events_routes, "llm_ready", lambda: False)
         body = client.post(f"/events/{MOCK_EVENT_ID}/news-analysis").json()
         assert body["topic_sentences_source"] == "template_fallback"
         assert_mock(body)
 
     def test_news_analysis_llm_topics_are_marked(self, client, no_output_dir):
         body = client.post(f"/events/{MOCK_EVENT_ID}/news-analysis").json()
-        assert body["topic_sentences_source"] == "groq_llm"
+        assert body["topic_sentences_source"] == "llm"
 
     def test_event_analyze_is_labelled_mock(self, client, no_output_dir):
         body = client.post(f"/events/{MOCK_EVENT_ID}/analyze").json()

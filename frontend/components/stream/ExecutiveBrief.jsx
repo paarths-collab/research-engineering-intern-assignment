@@ -1,5 +1,6 @@
 "use client";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 export default function ExecutiveBrief({ brief, loading }) {
   if (loading) {
@@ -23,7 +24,7 @@ export default function ExecutiveBrief({ brief, loading }) {
 
   return (
     <div className="px-2 py-1">
-      <ReactMarkdown
+      <ReactMarkdown remarkPlugins={[remarkGfm]}
         components={{
           h1: ({ children }) => (
             <h1 className="text-sm font-mono font-bold text-white tracking-wider uppercase mb-3 pb-2 border-b border-white/10">

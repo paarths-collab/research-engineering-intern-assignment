@@ -32,6 +32,8 @@ export default function DebateNode({ id, data, selected }) {
       {(data.summary || data.description) && (
         <div className="node-description">{data.summary || data.description}</div>
       )}
+      {(rounds.length > 0 || reactions.length > 0) && (
+        <div className="node-scroll nowheel nodrag">
       {rounds.length > 0 && (
         <div className="node-rounds">
           {rounds.map((round) => (
@@ -61,6 +63,8 @@ export default function DebateNode({ id, data, selected }) {
           ))}
         </div>
       )}
+        </div>
+      )}
       {distance !== null && (
         <div className="ideology-meter">
           <div className="meter-label">Conflict</div>
@@ -72,12 +76,8 @@ export default function DebateNode({ id, data, selected }) {
           </div>
         </div>
       )}
-      <Handle type="target" position={Position.Top} id="in-top" />
-      <Handle type="target" position={Position.Left} id="in-left" style={{ top: '30%' }} />
-      <Handle type="target" position={Position.Right} id="in-right" style={{ top: '30%' }} />
-      <Handle type="source" position={Position.Bottom} id="out-bottom" />
-      <Handle type="source" position={Position.Left} id="out-left" style={{ top: '70%' }} />
-      <Handle type="source" position={Position.Right} id="out-right" style={{ top: '70%' }} />
+      <Handle type="target" position={Position.Left} id="in-left" isConnectable={!data?.generated_output} />
+      <Handle type="source" position={Position.Right} id="out-right" isConnectable={!data?.generated_output} />
     </div>
   );
 }

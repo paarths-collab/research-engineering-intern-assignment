@@ -5,11 +5,11 @@ Rules:
   - Cluster ONLY spike_date posts (not ±1 window)
   - Store topic centroid as mean of member embeddings
   - Persist results into topic_results table
-  - Optionally use Groq to refine cluster keywords/labels
+  - Optionally use the configured LLM to refine cluster keywords/labels
 """
 
-from api_security import consume_provider_call
 
+import asyncio
 import json
 import re
 from collections import Counter
@@ -18,8 +18,9 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from llm_models import chat_completion_sync, llm_config, llm_ready
 from streamgraph2.data import db
-from streamgraph2.data.config import BERTOPIC_MIN_TOPIC, GROQ_API_KEY, TOPIC_REFINER_MODEL
+from streamgraph2.data.config import BERTOPIC_MIN_TOPIC
 
 _STOP_WORDS = {
     "that", "this", "with", "from", "they", "have", "been", "more", "will", "just",
@@ -80,31 +81,26 @@ def _extract_keywords(texts: List[str], top_k: int = 8) -> List[str]:
     return [w for w, _ in counts.most_common(top_k)]
 
 
-def _groq_refine_keywords(texts: List[str], fallback: List[str]) -> Tuple[str | None, List[str]]:
-    if not GROQ_API_KEY or not texts:
+def _llm_refine_keywords(texts: List[str], fallback: List[str]) -> Tuple[str | None, List[str]]:
+    if not llm_ready() or not texts:
         return None, fallback
 
     try:
-        from groq import Groq
-
-        client = Groq(api_key=GROQ_API_KEY, max_retries=0, timeout=45.0)
         sample = "\n".join(f"- {t}" for t in texts[:20])
         prompt = (
             "Given the following post titles from one detected cluster, return JSON with a short label and up to 8 keywords. "
             "Return only JSON with this schema: {\"label\": string, \"keywords\": string[]}.\n\n"
             f"Titles:\n{sample}"
         )
-        consume_provider_call()
-        completion = client.chat.completions.create(
-            max_tokens=250,
-            model=TOPIC_REFINER_MODEL,
-            temperature=0,
-            messages=[
+        content = chat_completion_sync(
+            [
                 {"role": "system", "content": "You extract concise topic labels and keywords."},
                 {"role": "user", "content": prompt},
             ],
+            config=llm_config("TOPIC_REFINER_MODEL"),
+            max_tokens=250,
+            temperature=0,
         )
-        content = completion.choices[0].message.content or ""
         parsed = json.loads(content)
         label = str(parsed.get("label", "")).strip() or None
         raw_keywords = parsed.get("keywords", [])
@@ -169,7 +165,8 @@ async def run_topic_modeling(job_id: str, spike_date: date, min_topic_size_overr
 
         representative_posts = [titles[i] for i in member_indices[:50]]
         keywords = _extract_keywords(representative_posts)
-        label, refined_keywords = _groq_refine_keywords(representative_posts, keywords)
+        label, refined_keywords = await asyncio.to_thread(
+            _llm_refine_keywords, representative_posts, keywords)
         if refined_keywords:
             keywords = refined_keywords
 

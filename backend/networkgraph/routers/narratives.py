@@ -1,13 +1,12 @@
-from api_security import consume_provider_call
 import os
 import json
 import logging
-import httpx
 from datetime import datetime, timezone
 from typing import Optional, Annotated
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from llm_models import LLMError, MISSING_KEY_MESSAGE, chat_completion, llm_config, llm_ready
 from networkgraph.database import get_db
 from networkgraph.routers.utils import (
     _norm_nid, _parse_sequence, _get_filtered_narratives
@@ -16,8 +15,6 @@ from networkgraph.routers.utils import (
 log = logging.getLogger("sntis.narratives")
 router = APIRouter()
 
-GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "openai/gpt-oss-20b"
 
 @router.get("/narratives")
 def get_narratives(
@@ -88,9 +85,8 @@ def get_narrative_overlay(narrative_id: str):
 
 @router.post("/narrative/{narrative_id}/analyze")
 async def analyze_narrative(narrative_id: str):
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="GROQ_API_KEY not configured.")
+    if not llm_ready():
+        raise HTTPException(status_code=503, detail=MISSING_KEY_MESSAGE)
 
     with get_db() as con:
         nid = _norm_nid(narrative_id)
@@ -148,7 +144,7 @@ async def analyze_narrative(narrative_id: str):
         chain_row = con.execute("SELECT spread_sequence FROM chains WHERE narrative_id=? LIMIT 1", [nid]).fetchone()
         spread_path = _parse_sequence(chain_row[0]) if chain_row else []
 
-        prompt = f"""You are a senior narrative intelligence analyst.
+    prompt = f"""You are a senior narrative intelligence analyst.
 Analyze this narrative context from database records and provide a detailed investigation brief.
 
 Return plain text with these exact sections:
@@ -188,30 +184,25 @@ Timeline:
 {json.dumps([{"date": str(t[0]), "post_count": int(t[1])} for t in timeline], ensure_ascii=False)}
 """
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            consume_provider_call()
-            resp = await client.post(
-                GROQ_API_URL,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": GROQ_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 900,
-                    "temperature": 0.2,
-                },
-            )
-            resp.raise_for_status()
-            report = resp.json()["choices"][0]["message"]["content"].strip()
+    try:
+        report = await chat_completion(
+            [{"role": "user", "content": prompt}],
+            config=llm_config("PRIMARY_MODEL"),
+            max_tokens=1500,
+            temperature=0.2,
+        )
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
-        return {
-            "narrative_id": nid,
-            "generated_at": datetime.now(timezone.utc).isoformat(),
-            "report": report,
-            "context": {
-                "subreddits": subreddits,
-                "authors": authors,
-                "domains": domains,
-                "spread_path": spread_path,
-                "timeline": [{"date": str(t[0]), "post_count": int(t[1])} for t in timeline],
-            },
-        }
+    return {
+        "narrative_id": nid,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "report": report,
+        "context": {
+            "subreddits": subreddits,
+            "authors": authors,
+            "domains": domains,
+            "spread_path": spread_path,
+            "timeline": [{"date": str(t[0]), "post_count": int(t[1])} for t in timeline],
+        },
+    }

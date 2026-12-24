@@ -1,15 +1,9 @@
 from __future__ import annotations
-from api_security import consume_provider_call
 import logging
 from fastapi import APIRouter, HTTPException
 from streamgraph2.logic import media_ecosystem as me
-from streamgraph2.data.config import GROQ_API_KEY, LLM_MODEL
+from llm_models import LLMError, chat_completion, llm_config
 from streamgraph2.models.schemas import MediaBriefRequest
-
-try:
-    from litellm import acompletion
-except Exception:  # pragma: no cover
-    acompletion = None
 
 router = APIRouter(tags=["Media Ecosystem"])
 
@@ -64,9 +58,6 @@ async def media_brief(req: MediaBriefRequest):
     return {"subreddit": req.subreddit, "brief": brief, "payload": payload}
 
 async def _call_media_llm(payload: dict) -> str:
-    if acompletion is None:
-        raise HTTPException(503, "LLM brief unavailable: install litellm to enable this endpoint.")
-
     sub     = payload["subreddit"]
     score   = payload["echo_score"]
     domains = payload["top_domains"]
@@ -107,12 +98,10 @@ Write 4–5 sentences covering:
 
 Tone: analytical, neutral, intelligence-briefing style. No bullet points. No hedging.
 Do not repeat raw numbers — translate them into meaning."""
-    consume_provider_call()
-    msg = await acompletion(
-        num_retries=0, timeout=45.0, max_tokens=700,
-        model=LLM_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.3,
-        api_key=GROQ_API_KEY
-    )
-    return msg.choices[0].message.content.strip()
+    try:
+        return await chat_completion(
+            [{"role": "user", "content": prompt}], config=llm_config("LLM_MODEL"),
+            max_tokens=700, temperature=0.3,
+        )
+    except LLMError as exc:
+        raise HTTPException(502, str(exc))

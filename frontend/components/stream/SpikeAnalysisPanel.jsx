@@ -1,9 +1,10 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
+import { apiFetch } from '../../lib/apiClient.mjs';
 import { useEffect, useRef, useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import TopicSelector from "./TopicSelector";
 
 const CLUSTER_COLORS = {
@@ -112,7 +113,7 @@ function BriefRenderer({ brief }) {
   if (!brief) return null;
   return (
     <div className="text-[11px] font-mono leading-relaxed text-white/70">
-      <ReactMarkdown
+      <ReactMarkdown remarkPlugins={[remarkGfm]}
         components={{
           p:      ({ children }) => <p className="mb-3 leading-relaxed">{children}</p>,
           strong: ({ children }) => (

@@ -4,11 +4,14 @@ from api_security import consume_provider_call, count_httpx_redirect
 import json
 import logging
 import os
-from llm_models import groq_model
+from llm_models import LLMEmptyAnswer, chat_completion_sync, llm_config
 import re
 import time
 from itertools import combinations
 from pathlib import Path
+
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 import httpx
 from fastapi import HTTPException
@@ -191,6 +194,7 @@ class PerspectiveSimulatorService:
         generated_meta: list[dict[str, str]] = []
         generated_modes: set[str] = set()
         all_reactions: list[dict] = []
+        round_sources: set[str] = set()
         overall_summary = "No valid persona-news connections found for simulation."
 
         existing_edge_ids: set[str] = {str(e.id) for e in base_edges}
@@ -220,6 +224,22 @@ class PerspectiveSimulatorService:
             existing_edge_ids.add(safe_id)
             existing_edge_pairs.add(pair)
 
+        def write(news_id: str) -> tuple[list[dict], dict | None]:
+            people = _unique_nodes(connected_personas_by_news[news_id])
+            modes = connector_modes_by_news.get(news_id) or set()
+            if not people:
+                return [], None
+            if len(people) == 1 or not modes:
+                return _build_persona_reactions(people, news_by_id[news_id], "analysis", self.persona_map), None
+            mode = "debate" if "debate" in modes else "discussion"
+            reactions = _build_persona_reactions(people, news_by_id[news_id], mode, self.persona_map)
+            return reactions, _write_rounds_via_llm(people, news_by_id[news_id], mode, reactions, payload.debate_rounds)
+
+        # Headlines are independent, so a board with several takes about as long as its slowest one.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tasks = {news_id: pool.submit(copy_context().run, write, news_id) for news_id in connected_personas_by_news}
+            text_by_news = {news_id: task.result() for news_id, task in tasks.items()}
+
         for news_id, personas in connected_personas_by_news.items():
             unique_personas = _unique_nodes(personas)
             if len(unique_personas) == 0:
@@ -228,7 +248,7 @@ class PerspectiveSimulatorService:
             if len(unique_personas) == 1:
                 persona = unique_personas[0]
                 news_node = news_by_id[news_id]
-                detailed_reactions = _build_persona_reactions(unique_personas, news_node, "analysis", self.persona_map)
+                detailed_reactions, _ = text_by_news[news_id]
                 all_reactions.extend(detailed_reactions)
                 generation_info = _summarize_generation(detailed_reactions)
                 analysis_rounds = _build_connected_rounds(
@@ -288,7 +308,7 @@ class PerspectiveSimulatorService:
 
             # If no discussion/debate connector is used, keep this as analysis output.
             if not active_modes:
-                detailed_reactions = _build_persona_reactions(unique_personas, news_node, "analysis", self.persona_map)
+                detailed_reactions, _ = text_by_news[news_id]
                 all_reactions.extend(detailed_reactions)
                 generation_info = _summarize_generation(detailed_reactions)
                 analysis_rounds = _build_connected_rounds(
@@ -349,16 +369,19 @@ class PerspectiveSimulatorService:
 
             disagreement = _estimate_disagreement(unique_personas, self.persona_map)
             selected_mode = "debate" if "debate" in active_modes else "discussion"
-            selected_reactions = _build_persona_reactions(unique_personas, news_node, selected_mode, self.persona_map)
+            selected_reactions, written = text_by_news[news_id]
             all_reactions.extend(selected_reactions)
             generation_info = _summarize_generation(selected_reactions)
-            selected_rounds = _build_connected_rounds(
+            selected_rounds = written["rounds"] if written else _build_connected_rounds(
                 personas=unique_personas,
                 mode=selected_mode,
                 reactions=selected_reactions,
                 round_count=payload.debate_rounds,
                 persona_map=self.persona_map,
             )
+            if written:
+                generation_info["rounds"] = GENERATION_LLM
+            round_sources.add(generation_info["rounds"])
 
             selected_id = f"{selected_mode}-{news_id}"
             selected_label = "Debate" if selected_mode == "debate" else "Discussion"
@@ -367,6 +390,8 @@ class PerspectiveSimulatorService:
                 if selected_mode == "debate"
                 else "Multiple personas are discussing implications from different angles."
             )
+            if written and written["summary"]:
+                selected_summary = written["summary"]
 
             # Track which requested connector node(s) produced this output so clients can
             # map the generated node back to the node the user placed.
@@ -443,7 +468,12 @@ class PerspectiveSimulatorService:
             summary=overall_summary,
             simulated=True,
             simulation_notice=SIMULATION_NOTICE,
-            generation=_summarize_generation(all_reactions),
+            generation={
+                **_summarize_generation(all_reactions),
+                # Direct persona-to-headline views have no debate; only connector outputs count here.
+                "rounds": GENERATION_TEMPLATE if not round_sources
+                else round_sources.pop() if len(round_sources) == 1 else "mixed",
+            },
         )
 
     def _fetch_globe_events(self, limit: int = 20) -> list[dict]:
@@ -856,21 +886,17 @@ def _build_persona_reactions(
     news_summary = str(news_node.data.get("description") or "").strip()
     reports = news_node.data.get("globe_reports") or []
 
-    reactions: list[dict] = []
-    for persona in personas:
+    def react(persona: PerspectiveGraphNode) -> dict:
         persona_name = str(persona.data.get("label") or persona.data.get("name") or persona.id).strip()
-        traits = _extract_traits(persona, persona_map)
-        persona_prompt = str(persona.data.get("description") or persona.data.get("persona_prompt") or "").strip()
         reaction, generation, model, fallback_reason = _generate_persona_reaction_with_source(
             persona_name=persona_name,
-            persona_traits=traits,
-            persona_prompt=persona_prompt,
+            persona_traits=_extract_traits(persona, persona_map),
+            persona_prompt=str(persona.data.get("description") or persona.data.get("persona_prompt") or "").strip(),
             mode=mode,
             news_title=news_title,
             news_summary=news_summary,
             reports=reports,
         )
-
         item = {
             "personaId": persona.id,
             "persona": persona_name,
@@ -883,12 +909,18 @@ def _build_persona_reactions(
             item["model"] = model
         if fallback_reason:
             item["fallback_reason"] = fallback_reason
-        reactions.append(item)
+        return item
 
-    return reactions
+    if len(personas) < 2:
+        return [react(persona) for persona in personas]
+    # One slow reply should not delay the others. Each task runs in a copy of the
+    # request context, so all of them still draw on the same provider-call budget.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tasks = [pool.submit(copy_context().run, react, persona) for persona in personas]
+        return [task.result() for task in tasks]
 
 
-def _generate_persona_reaction_via_groq(
+def _generate_persona_reaction_via_llm(
     persona_name: str,
     persona_traits: list[str],
     persona_prompt: str,
@@ -920,12 +952,10 @@ def _generate_persona_reaction_with_source(
 ) -> tuple[str, str, str | None, str | None]:
     """Return (text, generation, model, fallback_reason).
 
-    generation is "llm" when Groq produced the text, otherwise "fallback_template".
+    generation is "llm" when the LLM produced the text, otherwise "fallback_template".
     model is set only for "llm"; fallback_reason is set only for "fallback_template".
     """
-    api_key = os.getenv("GROQ_API_KEY")
-    model = groq_model("PERSPECTIVE_GROQ_MODEL", default="openai/gpt-oss-120b")
-    endpoint = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+    config = _perspective_llm_config()
 
     trait_text = ", ".join(persona_traits[:8]) if persona_traits else "no explicit traits provided"
     report_lines = []
@@ -980,43 +1010,26 @@ Critical requirement:
 Use first-person voice throughout (I, my, me)."""
 
     fallback_reason = "missing_key"
-    if api_key:
-        fallback_reason = "empty"
+    if config.api_key:
         try:
-            with httpx.Client(timeout=45.0) as client:
-                consume_provider_call()
-                resp = client.post(
-                    f"{endpoint}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
+            text = chat_completion_sync(
+                [
+                    {
+                        "role": "system",
+                        "content": "You produce high-fidelity first-person persona analysis grounded in provided evidence.",
                     },
-                    json={
-                        "model": model,
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": "You produce high-fidelity first-person persona analysis grounded in provided evidence.",
-                            },
-                            {"role": "user", "content": prompt},
-                        ],
-                        "temperature": 0.35,
-                        "max_tokens": 900,
-                    },
-                )
-            resp.raise_for_status()
-            content = (
-                resp.json()
-                .get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-                .strip()
+                    {"role": "user", "content": prompt},
+                ],
+                config=config,
+                max_tokens=900,
+                temperature=0.35,
             )
-            if content:
-                return content, GENERATION_LLM, model, None
+            return text, GENERATION_LLM, config.model, None
+        except LLMEmptyAnswer:
+            fallback_reason = "empty"
         except Exception as exc:
             fallback_reason = "error"
-            logger.warning("Groq persona reaction generation failed for %s: %s", persona_name, exc)
+            logger.warning("Persona reaction generation failed for %s: %s", persona_name, exc)
 
     persona_label = (persona_name or "").strip() or "this persona"
     lens_text = " ".join((persona_prompt or "").split())
@@ -1061,6 +1074,101 @@ def _summarize_generation(reactions: list[dict]) -> dict:
         "rounds": GENERATION_TEMPLATE,
         "model": ", ".join(models) if models else None,
     }
+
+
+def _perspective_llm_config():
+    return llm_config(
+        "PERSPECTIVE_LLM_MODEL", "PERSPECTIVE_GROQ_MODEL", groq_default="openai/gpt-oss-120b",
+        key_env="PERSPECTIVE_LLM_API_KEY", base_env="PERSPECTIVE_LLM_BASE_URL",
+    )
+
+
+# Longer exchanges would outlast the request timeout, so they use the template instead.
+MAX_LLM_TURNS = 24
+
+
+def _write_rounds_via_llm(
+    personas: list[PerspectiveGraphNode],
+    news_node: PerspectiveGraphNode,
+    mode: str,
+    reactions: list[dict],
+    round_count: int,
+) -> dict | None:
+    """Have the model write the exchange as {"summary", "rounds"}, or None to use the template."""
+    names = [str(p.data.get("label") or p.data.get("name") or p.id).strip() for p in personas]
+    config = _perspective_llm_config()
+    if (
+        not config.api_key
+        or len(names) * round_count > MAX_LLM_TURNS
+        or len(set(names)) != len(names)
+        # If the model could not voice every persona, do not invent positions for them here.
+        or any(item.get("generation") != GENERATION_LLM for item in reactions)
+    ):
+        return None
+
+    positions = "\n\n".join(f"{item['persona']}:\n{item['reaction'][:1200]}" for item in reactions)
+    tone = (
+        "a sharp debate: each turn must rebut a specific point another speaker made"
+        if mode == "debate"
+        else "a constructive discussion: each turn must build on or question a specific point another speaker made"
+    )
+    prompt = f"""Write {tone}.
+
+News headline: {news_node.data.get("label") or "this event"}
+Speakers, in speaking order: {json.dumps(names)}
+
+Opening positions already stated:
+{positions}
+
+Write exactly {round_count} round(s). In every round each speaker speaks once, in the order given,
+in first person, in 35 to 70 words. Move the argument forward each round and do not repeat the opening positions.
+Use only facts found in the headline and positions above.
+
+Return only JSON:
+{{"summary": "one sentence on where they disagree or agree",
+ "rounds": [{{"summary": "one sentence on what this round changed",
+   "turns": [{{"persona": "speaker name exactly as given", "text": "what they say"}}]}}]}}"""
+    try:
+        raw = chat_completion_sync(
+            [
+                {"role": "system", "content": "You write grounded multi-speaker exchanges and answer in JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            config=config,
+            max_tokens=400 + 160 * len(names) * round_count,
+            temperature=0.5,
+            json_object=True,
+        )
+        written = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
+        rounds = []
+        for index, item in enumerate(written["rounds"], start=1):
+            turns = [
+                {
+                    "persona": str(turn["persona"]).strip(),
+                    "text": str(turn["text"]).strip(),
+                    "generation": GENERATION_LLM,
+                    "model": config.model,
+                    "simulated": True,
+                }
+                for turn in item["turns"]
+            ]
+            if [turn["persona"] for turn in turns] != names or not all(turn["text"] for turn in turns):
+                raise ValueError("speakers do not match the board")
+            rounds.append({
+                "round": index,
+                "title": f"Round {index}",
+                "summary": str(item.get("summary") or "").strip(),
+                "turns": turns,
+                "generation": GENERATION_LLM,
+                "model": config.model,
+                "simulated": True,
+            })
+        if len(rounds) != round_count:
+            raise ValueError("wrong number of rounds")
+        return {"summary": str(written.get("summary") or "").strip(), "rounds": rounds}
+    except Exception as exc:
+        logger.warning("Written %s rounds unavailable, using the template: %s", mode, exc)
+        return None
 
 
 def _build_connected_rounds(

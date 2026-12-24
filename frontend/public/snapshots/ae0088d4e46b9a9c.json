@@ -1,0 +1,1 @@
+{"narrative_id":"34_axios.com","edges":[{"source":"sub::democrats","target":"sub::Liberal","sequence_index":1,"timestamp":null},{"source":"sub::Liberal","target":"sub::neoliberal","sequence_index":2,"timestamp":null}]}

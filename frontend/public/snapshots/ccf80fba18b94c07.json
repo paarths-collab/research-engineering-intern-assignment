@@ -1,0 +1,1 @@
+{"narrative_id":"19_babylonbee.com","edges":[{"source":"sub::Conservative","target":"sub::Republican","sequence_index":1,"timestamp":null},{"source":"sub::Republican","target":"sub::Conservative","sequence_index":2,"timestamp":null}]}

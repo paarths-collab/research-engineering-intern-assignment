@@ -1,7 +1,6 @@
 """Process-local API access, admission limits, and shared downstream-call budgets."""
 from __future__ import annotations
 
-import hmac
 import json
 import math
 import os
@@ -10,12 +9,14 @@ import time
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 from starlette.responses import JSONResponse
 
 MAX_BODY_BYTES = 256 * 1024
 MAX_PROVIDER_CALLS = 32
 MAX_WORK_SECONDS = 180
+DEFAULT_DAILY_LIMIT = 200
 
 
 class WorkLimitExceeded(RuntimeError):
@@ -27,6 +28,7 @@ class WorkBudget:
     remaining: int = MAX_PROVIDER_CALLS
     deadline: float = field(default_factory=lambda: time.monotonic() + MAX_WORK_SECONDS)
     exhausted: bool = False
+    used: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def consume(self):
@@ -35,6 +37,7 @@ class WorkBudget:
                 self.exhausted = True
                 raise WorkLimitExceeded("Request provider-call or time budget exceeded")
             self.remaining -= 1
+            self.used += 1
 
 
 _work_budget: ContextVar[WorkBudget | None] = ContextVar("narrative_work_budget", default=None)
@@ -86,25 +89,34 @@ def _bounded_json(value, depth=0):
     return True
 
 
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
 class APISecurityMiddleware:
-    """Fail closed for work; bound every API route, including mount aliases.
+    """Bound every API route, including mount aliases. Work is public, so a daily cap limits its cost.
 
     Counters are intentionally per process. Run one worker until a shared admission
     store/queue is installed. Forwarded IP headers are not trusted here.
     """
 
-    def __init__(self, app, standalone=False, read_limit=None, work_limit=None, concurrency=2, window=None):
+    def __init__(self, app, standalone=False, read_limit=None, work_limit=None, concurrency=2, window=None, daily_limit=None):
         self.app = app
         self.standalone = standalone
         self.read_limit = read_limit if read_limit is not None else int(os.getenv("RATE_LIMIT_MAX", "60"))
         self.work_limit = work_limit if work_limit is not None else int(os.getenv("WORK_LIMIT_MAX", "10"))
         self.window = window if window is not None else int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+        self.daily_limit = daily_limit if daily_limit is not None else int(os.getenv("AI_DAILY_LIMIT", "").strip() or DEFAULT_DAILY_LIMIT)
+        if self.daily_limit < 0:
+            raise ValueError("AI_DAILY_LIMIT must be zero or more")
         if min(self.read_limit, self.work_limit, self.window, concurrency) < 1:
             raise ValueError("API limits must be positive")
         self.concurrency = concurrency
         self.active = 0
         self.read_buckets = OrderedDict()
         self.work_bucket = []
+        self.day = None
+        self.used_today = 0
         self.lock = threading.Lock()
 
     @staticmethod
@@ -120,23 +132,13 @@ class APISecurityMiddleware:
         if not protected_path or method == "OPTIONS":
             return await self.app(scope, receive, send)
         work = method not in {"GET", "HEAD"}
-        needs_auth = work or path == "/diag"
 
-        async def reject(status, detail):
-            headers = {"Retry-After": str(self.window)} if status == 429 else {}
-            if status == 401:
-                headers["WWW-Authenticate"] = "Bearer"
+        async def reject(status, detail, retry_after=None):
+            headers = {"Retry-After": str(retry_after or self.window)} if status == 429 else {}
             await JSONResponse({"detail": detail}, status_code=status, headers=headers)(scope, receive, send)
 
-        if needs_auth:
-            expected = os.getenv("NARRATIVE_API_TOKEN", "")
-            if len(expected) < 32 or expected.strip() != expected:
-                return await reject(503, "Operator access is not configured; set NARRATIVE_API_TOKEN (at least 32 characters)")
-            headers = dict(scope.get("headers", []))
-            provided = headers.get(b"authorization", b"").decode("latin-1")
-            scheme, _, token = provided.partition(" ")
-            if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode(), expected.encode()):
-                return await reject(401, "A valid operator bearer token is required")
+        if path == "/diag" and os.getenv("DEBUG", "").strip().lower() not in {"1", "true", "yes"}:
+            return await reject(404, "Not Found")
 
         now = time.monotonic()
         client = (scope.get("client") or ("unknown", 0))[0]
@@ -182,13 +184,23 @@ class APISecurityMiddleware:
                     return await reject(422, "Request JSON exceeds nesting, text, or collection limits")
             now = time.monotonic()
             with self.lock:
+                utc = _utc_now()
+                if self.day != utc.date():
+                    self.day, self.used_today = utc.date(), 0
+                day = self.day
+                spent = self.used_today >= self.daily_limit
                 self.work_bucket = [t for t in self.work_bucket if now - t < self.window]
-                admitted = self.active < self.concurrency and len(self.work_bucket) < self.work_limit
+                admitted = not spent and self.active < self.concurrency and len(self.work_bucket) < self.work_limit
                 if admitted:
                     self.active += 1
+                    self.used_today += 1
                     self.work_bucket.append(now)
+            if spent:
+                midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+                return await reject(429, "Daily AI limit reached. It resets at midnight UTC.",
+                                    max(1, math.ceil((midnight - utc).total_seconds())))
             if not admitted:
-                return await reject(429, "Operator work rate or concurrency limit exceeded")
+                return await reject(429, "The AI is busy. Wait a minute and try again.")
 
         async def replay():
             nonlocal body
@@ -226,3 +238,6 @@ class APISecurityMiddleware:
             if work:
                 with self.lock:
                     self.active -= 1
+                    # Requests that never called a provider cost nothing, so they do not count.
+                    if budget.used == 0 and self.day == day:
+                        self.used_today -= 1

@@ -1,18 +1,24 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
-import { useState } from "react";
+import { apiFetch } from '../../lib/apiClient.mjs';
+import { forgetSaved } from '../../lib/backendWake.mjs';
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
 export default function SourceDetailModal({ source, isOpen, subreddit, onClose }) {
     const [intelLoading, setIntelLoading] = useState(false);
     const [intelResult, setIntelResult] = useState(null);
     const [lastSource, setLastSource] = useState(null);
+    const currentSource = useRef(null);
+    currentSource.current = source?.name;
 
     if (source && source.name !== lastSource) {
         setLastSource(source.name);
         setIntelResult(null);
+        setIntelLoading(false);
     }
+
+    useEffect(() => () => forgetSaved("POST", "/api/ai-analysis"), [source?.name, isOpen]);
 
     if (!source) return null;
 
@@ -22,6 +28,7 @@ export default function SourceDetailModal({ source, isOpen, subreddit, onClose }
     };
 
     const handleGenerateIntel = async () => {
+        const isCurrent = () => currentSource.current === source.name;
         setIntelLoading(true);
         setIntelResult(null);
         try {
@@ -35,16 +42,18 @@ export default function SourceDetailModal({ source, isOpen, subreddit, onClose }
                     narratives: source.narratives
                 }),
             });
+            const json = await res.json();
+            if (!isCurrent()) return;
             if (res.ok) {
-                const json = await res.json();
-                setIntelResult(json.analysis || json.result || generateFallback());
+                const note = json.generation === "fallback_template" ? "Template summary (the AI service did not answer): " : "";
+                setIntelResult(json.analysis ? note + json.analysis : generateFallback());
             } else {
                 setIntelResult(generateFallback());
             }
         } catch (error) {
-            setIntelResult(error.message || "Analysis failed. Check operator access and try again.");
+            if (isCurrent()) setIntelResult(error.message || "Analysis failed. Try again in a minute.");
         } finally {
-            setIntelLoading(false);
+            if (isCurrent()) setIntelLoading(false);
         }
     };
 

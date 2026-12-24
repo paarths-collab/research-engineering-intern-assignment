@@ -1,0 +1,1 @@
+{"narrative_id":"15_nbcnews.com","edges":[{"source":"sub::democrats","target":"sub::neoliberal","sequence_index":1,"timestamp":null},{"source":"sub::neoliberal","target":"sub::politics","sequence_index":2,"timestamp":null}]}

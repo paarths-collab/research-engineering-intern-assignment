@@ -7,6 +7,8 @@ const backendOrigin = resolveBackendOrigin(process.env, deploymentOrigin);
 const nextConfig = {
   reactStrictMode: true,
   devIndicators: false,
+  // AI requests can take longer than the 30 s proxy default; the API stops new work after 180 s.
+  experimental: { proxyTimeout: 240000 },
   transpilePackages: ["cesium", "resium", "@react-three/fiber", "@react-three/drei", "three"],
   outputFileTracingRoot: path.join(__dirname, '../'),
   images: {

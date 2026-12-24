@@ -1,6 +1,6 @@
 "use client";
 
-import { apiFetch } from '../lib/operatorAccess.mjs';
+import { apiFetch } from '../lib/apiClient.mjs';
 
 import { useCallback, useState } from "react";
 

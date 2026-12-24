@@ -1,6 +1,7 @@
 """Admission tests use ASGI and fake providers; no external requests or secrets."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -10,13 +11,11 @@ from fastapi.testclient import TestClient
 
 import api_security as security
 
-TOKEN = "example-test-operator-token-" + "x" * 32
-AUTH = {"Authorization": f"Bearer {TOKEN}"}
-
 
 @pytest.fixture(autouse=True)
 def configured(monkeypatch):
-    monkeypatch.setenv("NARRATIVE_API_TOKEN", TOKEN)
+    monkeypatch.setenv("AI_DAILY_LIMIT", "1000")
+    monkeypatch.delenv("DEBUG", raising=False)
     monkeypatch.setenv("RATE_LIMIT_MAX", "1000")
     monkeypatch.setenv("WORK_LIMIT_MAX", "1000")
 
@@ -40,41 +39,64 @@ def make_app(**limits):
 
 
 @pytest.mark.parametrize("module", ["polar", "network", "stream", "globe", "chatbot", "perspective", ""])
-def test_every_mount_and_polar_alias_require_auth(module):
+def test_every_module_is_open_without_credentials(module):
     client = TestClient(make_app())
     path = f"/api/{module}/action" if module else "/api/action"
-    assert client.post(path).status_code == 401
-    assert client.post(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
-    assert client.post(path, headers=AUTH).json() == {"ok": True}
+    assert client.post(path).json() == {"ok": True}
     assert client.get(path).status_code == 200
 
 
-@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
-def test_all_write_methods_are_protected(method):
-    assert getattr(TestClient(make_app()), method)("/api/action").status_code == 401
-
-
-@pytest.mark.parametrize("token", ["", "too-short", " " + TOKEN])
-def test_missing_or_weak_configuration_fails_closed(monkeypatch, token):
-    monkeypatch.setenv("NARRATIVE_API_TOKEN", token)
+def test_diagnostics_are_hidden_unless_debugging(monkeypatch):
     client = TestClient(make_app())
-    assert client.post("/api/action", headers=AUTH).status_code == 503
-    assert client.get("/api/action").status_code == 200
-    assert client.get("/health").status_code == 200
+    assert client.get("/diag").status_code == 404
+    monkeypatch.setenv("DEBUG", "true")
+    assert client.get("/diag").status_code == 200
 
 
-def test_diagnostics_require_auth_and_query_token_is_not_accepted():
-    client = TestClient(make_app())
-    assert client.get("/diag").status_code == 401
-    assert client.get("/diag", headers=AUTH).status_code == 200
-    assert client.post("/api/action", params={"token": TOKEN}).status_code == 401
+def paid_app(**limits):
+    app = FastAPI()
+    app.add_middleware(security.APISecurityMiddleware, **limits)
+
+    @app.post("/api/paid")
+    def paid():
+        security.consume_provider_call()
+        return {"ok": True}
+
+    @app.post("/api/free")
+    def free():
+        return {"ok": True}
+
+    @app.get("/api/read")
+    def read():
+        return {"ok": True}
+    return TestClient(app)
+
+
+def test_daily_limit_counts_only_paid_requests_and_resets_at_midnight_utc(monkeypatch):
+    clock = [datetime(2030, 1, 1, 23, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr(security, "_utc_now", lambda: clock[0])
+    monkeypatch.setenv("AI_DAILY_LIMIT", "2")
+    client = paid_app()
+    assert [client.post("/api/free").status_code for _ in range(3)] == [200] * 3
+    assert [client.post("/api/paid").status_code for _ in range(3)] == [200, 200, 429]
+    response = client.post("/api/paid")
+    assert "Daily AI limit" in response.json()["detail"] and response.headers["retry-after"] == "3600"
+    assert client.get("/api/read").status_code == 200
+    clock[0] += timedelta(hours=1)
+    assert client.post("/api/paid").status_code == 200
+
+
+@pytest.mark.parametrize("value, expected", [("0", 429), ("", 200)])
+def test_daily_limit_zero_turns_ai_off_and_blank_uses_the_default(monkeypatch, value, expected):
+    monkeypatch.setenv("AI_DAILY_LIMIT", value)
+    assert paid_app().post("/api/paid").status_code == expected
 
 
 def test_polar_aliases_share_a_rate_bucket_and_mount_is_not_double_counted():
     client = TestClient(make_app(read_limit=2))
-    assert client.post("/api/polar/action", headers=AUTH).status_code == 200
-    assert client.post("/api/action", headers=AUTH).status_code == 200
-    response = client.post("/api/polar/action", headers=AUTH)
+    assert client.post("/api/polar/action").status_code == 200
+    assert client.post("/api/action").status_code == 200
+    response = client.post("/api/polar/action")
     assert response.status_code == 429 and response.headers["retry-after"]
     assert client.get("/api/network/action").status_code == 200
 
@@ -84,18 +106,18 @@ def test_work_quota_is_global_across_modules_and_client_addresses():
         app = make_app(work_limit=1)
         for ip, module, expected in [("192.0.2.1", "network", 200), ("192.0.2.2", "stream", 429)]:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app, client=(ip, 1)), base_url="http://test") as client:
-                assert (await client.post(f"/api/{module}/action", headers=AUTH)).status_code == expected
+                assert (await client.post(f"/api/{module}/action")).status_code == expected
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("payload", [{"text": "x" * 8001}, {"items": [0] * 513}, {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": {"x": 1}}}}}}}}}}}}}])
 def test_oversized_text_collections_and_nesting_rejected(payload):
-    assert TestClient(make_app()).post("/api/action", headers=AUTH, json=payload).status_code == 422
+    assert TestClient(make_app()).post("/api/action", json=payload).status_code == 422
 
 
 def test_malformed_and_chunked_oversized_bodies_rejected_before_handler():
     client = TestClient(make_app())
-    assert client.post("/api/action", headers=AUTH, content=b'{').status_code == 422
+    assert client.post("/api/action", content=b'{').status_code == 422
 
     async def run():
         reached = False
@@ -109,7 +131,7 @@ def test_malformed_and_chunked_oversized_bodies_rejected_before_handler():
         async def receive(): return next(messages)
         async def send(message): output.append(message)
         await middleware({"type": "http", "method": "POST", "path": "/api/action", "client": ("test", 1),
-                          "headers": [(b"authorization", f"Bearer {TOKEN}".encode()), (b"content-length", b"1")]}, receive, send)
+                          "headers": [(b"content-length", b"1")]}, receive, send)
         assert output[0]["status"] == 413 and not reached
     asyncio.run(run())
 
@@ -126,7 +148,7 @@ def test_concurrency_slot_includes_background_task_and_releases_on_completion():
         async def job(tasks: BackgroundTasks):
             tasks.add_task(background)
             return {"accepted": True}
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test", headers=AUTH) as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             first = asyncio.create_task(client.post("/api/job"))
             await started.wait()
             try:
@@ -154,7 +176,7 @@ def test_provider_budget_shared_across_threads_and_swallowed_fallbacks(monkeypat
                 pass  # Even a service that swallows this must not report success.
         await asyncio.gather(*(call() for _ in range(10)))
         return {"fallback": True}
-    assert TestClient(app).post("/api/work", headers=AUTH).status_code == 429
+    assert TestClient(app).post("/api/work").status_code == 429
     assert len(attempts) == 2
     assert security._work_budget.get() is None
 
@@ -175,24 +197,23 @@ def test_rate_state_expires_and_is_bounded(monkeypatch):
     monkeypatch.setattr(security, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     app = make_app(read_limit=1, work_limit=1, window=5)
     client = TestClient(app)
-    assert client.post("/api/action", headers=AUTH).status_code == 200
-    assert client.post("/api/action", headers=AUTH).status_code == 429
+    assert client.post("/api/action").status_code == 200
+    assert client.post("/api/action").status_code == 429
     clock[0] += 6
-    assert client.post("/api/action", headers=AUTH).status_code == 200
+    assert client.post("/api/action").status_code == 200
     limiter = app.middleware_stack.app
     for n in range(5000): limiter.read_buckets[(str(n), "polar")] = [clock[0]]
     assert client.get("/api/network/action").status_code == 200
     assert len(limiter.read_buckets) == 4096
 
 
-def test_standalone_chatbot_denies_before_pipeline(monkeypatch):
+def test_standalone_chatbot_rejects_oversized_text_before_pipeline(monkeypatch):
     from hybrid_chatbot import api
     monkeypatch.setattr(api.app, "middleware_stack", None)
     def forbidden(*args, **kwargs): raise AssertionError("pipeline must not be invoked")
     monkeypatch.setattr(api.pipeline, "run", forbidden)
     client = TestClient(api.app)
-    assert client.post("/query", json={"query": "test"}).status_code == 401
-    assert client.post("/query", headers=AUTH, json={"query": "x" * 8001}).status_code == 422
+    assert client.post("/query", json={"query": "x" * 8001}).status_code == 422
 
 
 @pytest.mark.parametrize("mounted", [False, True])
@@ -209,7 +230,7 @@ def test_uncaught_work_limit_returns_429_and_releases_slot(monkeypatch, mounted)
     if mounted: app.mount("/api", child)
     client = TestClient(app)
     for _ in range(3):
-        response = client.post("/api/work", headers=AUTH)
+        response = client.post("/api/work")
         assert response.status_code == 429
         assert "provider-call" in response.json()["detail"]
         assert response.headers["retry-after"]
@@ -217,12 +238,13 @@ def test_uncaught_work_limit_returns_429_and_releases_slot(monkeypatch, mounted)
 
 
 def test_nonfinite_numbers_rejected():
-    assert TestClient(make_app()).post("/api/action", headers=AUTH, content='{"value": NaN}').status_code == 422
+    assert TestClient(make_app()).post("/api/action", content='{"value": NaN}').status_code == 422
 
 
 def test_real_chatbot_client_cannot_send_after_budget_exhaustion(monkeypatch):
+    import llm_models
     from hybrid_chatbot import llm_client
-    monkeypatch.setattr(llm_client, "LLM_API_KEY", "fake-provider-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-provider-key")
     sent = []
     class Client:
         def __init__(self, **kwargs): pass
@@ -231,7 +253,7 @@ def test_real_chatbot_client_cannot_send_after_budget_exhaustion(monkeypatch):
         def post(self, *args, **kwargs):
             sent.append("outbound")
             return httpx.Response(200, json={"choices": [{"message": {"content": "fake reply"}}]})
-    monkeypatch.setattr(llm_client.httpx, "Client", Client)
+    monkeypatch.setattr(llm_models.httpx, "Client", Client)
     budget_token = security._work_budget.set(security.WorkBudget(remaining=1))
     try:
         client = llm_client.LLMClient()

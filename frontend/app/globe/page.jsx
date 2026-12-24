@@ -1,6 +1,8 @@
 "use client";
 
-import { apiFetch } from '../../lib/operatorAccess.mjs';
+import { apiFetch } from '../../lib/apiClient.mjs';
+import { forgetSaved, getBackendState } from "../../lib/backendWake.mjs";
+import { useBackend } from "../../lib/useBackend";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -39,21 +41,6 @@ const INNER = {
   borderRadius: "0px",
 };
 
-const STATUS_COLORS = {
-  running: "#FFB800",
-  complete: "#4ade80",
-  failed: "#FF4500",
-  idle: "rgba(255,255,255,0.45)",
-};
-
-class HttpError extends Error {
-  constructor(status, body) {
-    super(body || `Request failed with ${status}`);
-    this.name = "HttpError";
-    this.status = status;
-    this.body = body;
-  }
-}
 
 class TimeoutError extends Error {
   constructor(message = "Request timed out") {
@@ -87,33 +74,35 @@ function apiUrl(path) {
 }
 
 async function fetchJson(path, options = {}, timeoutMs = 20000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort("timeout"), timeoutMs);
-
   try {
     const res = await apiFetch(apiUrl(path), {
       ...options,
-      signal: controller.signal,
+      timeoutMs,
       headers: {
         "Content-Type": "application/json",
         ...(options.headers || {}),
       },
     });
-
-    if (!res.ok) {
-      const text = await res.text();
-      throw new HttpError(res.status, text);
-    }
-
     return await res.json();
   } catch (err) {
-    if (err?.name === "AbortError") {
+    if (err?.name === "TimeoutError") {
       throw new TimeoutError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
+}
+
+/** Articles the pipeline already attached to an event. Instant, and uses no search quota. */
+async function fetchStoredNews(pin) {
+  const event = await fetchJson(`/api/globe/events/${encodeURIComponent(pin.event_id)}`, { method: "GET" }, 20000);
+  const articles = (event.news_sources || []).map((source) => ({
+    article_id: source.url,
+    title: source.title,
+    description: source.snippet,
+    link: source.url,
+    source_name: source.source,
+  }));
+  return { articles, provenance: dataProvenance({ ...pin, ...event }) };
 }
 
 function cleanSentence(value) {
@@ -167,10 +156,6 @@ function normalizeNewsArticles(payload) {
       };
     })
     .filter(Boolean);
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function severityColor(riskLevel) {
@@ -236,6 +221,8 @@ export default function GlobePage() {
   const globeRef = useRef(null);
   const wrapRef = useRef(null);
   const selectedRef = useRef(null);
+  const pinsLoadedRef = useRef(false);
+  const { version } = useBackend();
 
   const [viewport, setViewport] = useState({ w: 900, h: 700 });
   const [pins, setPins] = useState([]);
@@ -252,27 +239,33 @@ export default function GlobePage() {
   const [loadingPins, setLoadingPins] = useState(true);
   const [loadingNews, setLoadingNews] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
-  const [pipelineState, setPipelineState] = useState({ status: "idle", message: "" });
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastRefresh, setLastRefresh] = useState("");
+  const [pinsError, setPinsError] = useState("");
+  const storedNewsRef = useRef(null); // id of the pin whose stored articles are shown
   const [analyzingEvent, setAnalyzingEvent] = useState(false);
   const [aiAnalysis, setAiAnalysis] = useState(null);
 
   const fetchPins = useCallback(async () => {
-    setLoadingPins(true);
-    setErrorMsg("");
+    // Later refreshes run behind the pins already on the globe.
+    if (!pinsLoadedRef.current) {
+      setLoadingPins(true);
+    }
     const startTime = Date.now();
 
     try {
       const data = await fetchJson("/api/globe/events/map", { method: "GET" }, 30000);
       const mapped = normalizePins(data);
+      pinsLoadedRef.current = true;
       setPins(mapped);
+      setPinsError("");
       setProvenance(dataProvenance(data));
 
       const cur = selectedRef.current;
       if (cur) {
         const stillThere = mapped.find((p) => p.id === cur.id);
-        if (!stillThere) setSelected(null);
+        if (!stillThere) {
+          setSelected(null);
+          forgetSaved("GET", "/api/globe/events/x");
+        }
         if (stillThere && JSON.stringify(stillThere) !== JSON.stringify(cur)) {
           setSelected(stillThere);
         }
@@ -282,12 +275,12 @@ export default function GlobePage() {
         console.error("Failed to load globe pins", err);
       }
       
-      const isColdStart = (Date.now() - startTime) > 5000 || (err instanceof HttpError && (err.status === 503 || err.status === 504 || err.status === 404));
+      const isColdStart = (Date.now() - startTime) > 5000 || [404, 502, 503, 504].includes(err?.status);
       
       if (isColdStart) {
-        setErrorMsg("Backend is waking up (Cold Start)... This may take 30-60 seconds on the first load.");
+        setPinsError("Backend is waking up (Cold Start)... This may take 30-60 seconds on the first load.");
       } else {
-        setErrorMsg(isAbortLikeError(err) ? "Request timed out while loading event locations." : "Failed to load event locations from backend.");
+        setPinsError(isAbortLikeError(err) ? "Request timed out while loading event locations." : "Failed to load event locations from backend.");
       }
     } finally {
       setLoadingPins(false);
@@ -295,12 +288,23 @@ export default function GlobePage() {
   }, []);
 
   const fetchNewsForPin = useCallback(async (pin) => {
+    const current = () => selectedRef.current?.id === pin.id;
+    storedNewsRef.current = null;
     setLoadingNews(true);
     setNewsProvenance(null);
     setNews([]);
     setErrorMsg("");
 
     try {
+      // Search live only when the event has no stored articles: a search counts toward the daily limit.
+      const stored = await fetchStoredNews(pin);
+      if (!current()) return;
+      if (stored.articles.length > 0 || getBackendState().phase !== "ready") {
+        storedNewsRef.current = pin.id;
+        setNews(normalizeNewsArticles(stored));
+        setNewsProvenance(stored.provenance);
+        return;
+      }
       const data = await fetchJson(
         "/api/globe/events/news",
         {
@@ -313,12 +317,14 @@ export default function GlobePage() {
         },
         25000
       );
+      if (!current()) return;
       setNews(normalizeNewsArticles(data));
       setNewsProvenance(dataProvenance(data));
     } catch (err) {
       if (!isAbortLikeError(err)) {
         console.error("Failed to load location news", err);
       }
+      if (!current()) return;
 
       if (isAbortLikeError(err)) {
         setErrorMsg("Request timed out while loading location news.");
@@ -334,6 +340,7 @@ export default function GlobePage() {
             { method: "POST", body: JSON.stringify({}) },
             30000
           );
+          if (!current()) return;
           const normalized = normalizeNewsArticles(fallback);
           setNews(normalized);
           setNewsProvenance(dataProvenance(fallback));
@@ -345,6 +352,7 @@ export default function GlobePage() {
           if (!isAbortLikeError(fallbackErr)) {
             console.error("Fallback news-analysis failed", fallbackErr);
           }
+          if (!current()) return;
           err = fallbackErr;
         }
       }
@@ -352,14 +360,26 @@ export default function GlobePage() {
       setErrorMsg(err.message || "Could not fetch location news from backend.");
       setNews([]);
     } finally {
-      setLoadingNews(false);
+      if (current()) setLoadingNews(false);
     }
   }, []);
+
+  // Stored articles opened during start-up move to live data once the backend is up.
+  useEffect(() => {
+    const pin = selectedRef.current;
+    if (!version || !pin || storedNewsRef.current !== pin.id) return;
+    fetchStoredNews(pin).then((stored) => {
+      if (selectedRef.current?.id !== pin.id || storedNewsRef.current !== pin.id) return;
+      setNews(normalizeNewsArticles(stored));
+      setNewsProvenance(stored.provenance);
+    }).catch((err) => console.error("Stored news not refreshed", err));
+  }, [version]);
 
   const handlePinClick = useCallback(
     async (pin) => {
       if (selected?.id === pin.id) return; // Prevent loop if clicking same pin
       setSelected(pin);
+      setAnalyzingEvent(false);
       if (globeRef.current) {
         globeRef.current.pointOfView({ lat: pin.lat, lng: pin.lon, altitude: 1.55 }, 1000);
       }
@@ -368,63 +388,13 @@ export default function GlobePage() {
     [fetchNewsForPin, selected]
   );
 
-  const pollPipelineUntilSettled = useCallback(async () => {
-    // Increase to 150 attempts (approx 7.5 minutes) for deep production pipelines
-    for (let i = 0; i < 150; i += 1) {
-      try {
-        const status = await fetchJson("/api/globe/pipeline/status", { method: "GET" }, 12000);
-        const nextStatus = String(status?.status || "idle").toLowerCase();
-        const nextMessage = status?.error || status?.message || "";
-        setPipelineState({ status: nextStatus, message: nextMessage });
-
-        if (["complete", "failed", "idle"].includes(nextStatus)) {
-          return nextStatus;
-        }
-      } catch (err) {
-        if (!isAbortLikeError(err)) {
-          console.error("Pipeline status polling failed", err);
-        }
-      }
-      await sleep(3000);
-    }
-    return "running";
-  }, []);
-
-  const refreshFromPipeline = useCallback(async () => {
-    setRefreshing(true);
-    setPipelineState({ status: "running", message: "Starting refresh pipeline..." });
-    setErrorMsg("");
-
-    try {
-      const trigger = await fetchJson("/api/globe/pipeline/run", { method: "POST", body: JSON.stringify({}) }, 15000);
-      const startedState = String(trigger?.status || "running").toLowerCase();
-      setPipelineState({
-        status: startedState,
-        message: trigger?.message || (startedState === "running" ? "Pipeline running" : ""),
-      });
-
-      const finalStatus = await pollPipelineUntilSettled();
-      if (finalStatus === "complete" || finalStatus === "idle") {
-        await fetchPins();
-        if (selected) {
-          const updatedPin = pins.find((p) => p.id === selected.id) || selected;
-          await fetchNewsForPin(updatedPin);
-        }
-        setLastRefresh(new Date().toISOString());
-      }
-    } catch (err) {
-      if (!isAbortLikeError(err)) {
-        console.error("Pipeline refresh failed", err);
-      }
-      setPipelineState({ status: "failed", message: isAbortLikeError(err) ? "Pipeline request timed out." : err.message || "Pipeline trigger failed." });
-      setErrorMsg(isAbortLikeError(err) ? "Pipeline request timed out. Try again." : err.message || "Could not refresh pipeline.");
-    } finally {
-      setRefreshing(false);
-    }
-  }, [fetchPins, fetchNewsForPin, pins, pollPipelineUntilSettled, selected]);
+  useEffect(() => {
+    if (!aiAnalysis) forgetSaved("POST", "/api/globe/events/x/analyze");
+  }, [aiAnalysis]);
 
   const handleAnalyzeEvent = useCallback(async () => {
     if (!selected) return;
+    const current = () => selectedRef.current?.id === selected.id;
     setAnalyzingEvent(true);
     setAiAnalysis(null);
     setErrorMsg("");
@@ -435,14 +405,14 @@ export default function GlobePage() {
         { method: "POST", body: JSON.stringify({}) },
         60000
       );
-      setAiAnalysis(data.analysis_report || "No analysis generated.");
+      if (current()) setAiAnalysis(data.analysis_report || "No analysis generated.");
     } catch (err) {
       if (!isAbortLikeError(err)) {
         console.error("AI Analysis failed", err);
       }
-      setErrorMsg(isAbortLikeError(err) ? "AI analysis request timed out. Try again." : err.message || "Failed to generate AI analysis.");
+      if (current()) setErrorMsg(isAbortLikeError(err) ? "AI analysis request timed out. Try again." : err.message || "Failed to generate AI analysis.");
     } finally {
-      setAnalyzingEvent(false);
+      if (current()) setAnalyzingEvent(false);
     }
   }, [selected]);
 
@@ -452,7 +422,7 @@ export default function GlobePage() {
     // Background polling: Refresh pins every 2 minutes to reflect external updates
     const interval = setInterval(fetchPins, 120000);
     return () => clearInterval(interval);
-  }, [fetchPins]);
+  }, [fetchPins, version]);
 
   useEffect(() => {
     const updateSize = () => {
@@ -548,30 +518,6 @@ export default function GlobePage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div
-            className="px-3 py-1 border text-[10px] uppercase tracking-[0.2em] font-mono"
-            style={{
-              borderColor: "rgba(255,255,255,0.16)",
-              color: STATUS_COLORS[pipelineState.status] || STATUS_COLORS.idle,
-              background: "rgba(255,255,255,0.03)",
-            }}
-          >
-            {pipelineState.status || "idle"}
-          </div>
-
-          <button
-            onClick={refreshFromPipeline}
-            disabled={refreshing}
-            className="group relative px-5 py-2.5 bg-transparent border transition-all overflow-hidden disabled:opacity-60 disabled:cursor-not-allowed"
-            style={{ borderColor: "rgba(255,184,0,0.45)" }}
-          >
-            <div className="absolute inset-0 bg-[#FFB800] translate-y-full group-hover:translate-y-0 transition-transform duration-300" />
-            <span className="relative text-xs font-black uppercase tracking-widest text-[#FFB800] group-hover:text-black transition-colors">
-              {refreshing ? "Refreshing..." : "Refresh Pipeline"}
-            </span>
-          </button>
-        </div>
       </header>
 
       {provenance && (
@@ -701,8 +647,6 @@ export default function GlobePage() {
                 {!loadingNews && news.length === 0 && (
                   <div className="text-center text-white/40 text-xs leading-6 py-8">
                     No fresh articles found for this location.
-                    <br />
-                    Run Refresh Pipeline to fetch latest signals.
                   </div>
                 )}
 
@@ -769,16 +713,16 @@ export default function GlobePage() {
         </div>
       </footer>
 
-      {(errorMsg || pipelineState.message || lastRefresh) && (
+      {(errorMsg || pinsError) && (
         <div
           className="fixed bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 text-[10px] uppercase tracking-[0.16em] border z-[70]"
           style={{
             borderColor: "rgba(255,184,0,0.25)",
             background: "rgba(10,8,6,0.88)",
-            color: errorMsg ? "#FF4500" : "rgba(255,255,255,0.75)",
+            color: "#FF4500",
           }}
         >
-          {errorMsg || pipelineState.message || (lastRefresh ? `Updated ${timeAgo(lastRefresh)}` : "")}
+          {errorMsg || pinsError}
         </div>
       )}
 
@@ -811,10 +755,10 @@ export default function GlobePage() {
                   );
                 }
                 if (line.startsWith("- ")) {
-                  return <li key={i} className="ml-4 text-white/80">{line.substring(2)}</li>;
+                  return <li key={i} className="ml-4 text-white/80">{line.substring(2).replace(/\*\*/g, "")}</li>;
                 }
                 if (!line.trim()) return <br key={i} />;
-                return <p key={i} className="mb-2 text-white/80">{line}</p>;
+                return <p key={i} className="mb-2 text-white/80">{line.replace(/\*\*/g, "")}</p>;
               })}
             </div>
           </div>

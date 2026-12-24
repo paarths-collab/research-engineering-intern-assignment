@@ -790,6 +790,26 @@ class SQLTranslator:
                 tie_break="date",
             )
 
+        # Narratives ranked by spread strength
+        if _has_any(q, ["spread_strength", "spread strength"]) and not narrative_token and not subreddit:
+            table = "narrative_intelligence_summary"
+            return SQLPlan(
+                sql=(
+                    "SELECT narrative_id, representative_title, TRY_CAST(spread_strength AS DOUBLE) AS spread_strength "
+                    f"FROM {table} "
+                    "WHERE isfinite(TRY_CAST(spread_strength AS DOUBLE)) "
+                    "ORDER BY spread_strength DESC, narrative_id ASC "
+                    "LIMIT 10"
+                ),
+                description="Narratives with the strongest spread",
+                tables=[table],
+                kind="ranking",
+                metrics=["narrative_id", "spread_strength"],
+                limit=10,
+                rank_by="spread_strength",
+                tie_break="narrative_id",
+            )
+
         # Domain frequency
         if _has_any(q, ["domain", "domains"]) and _has_any(q, ["top", "most", "frequent", "frequently"]):
             table = "subreddit_domain_flow_v2"

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -61,8 +63,8 @@ def test_no_key_everything_labelled_fallback_and_template(payload):
 
 
 def test_llm_stub_labels_reactions_llm_but_rounds_stay_template(payload, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "test-key")
-    monkeypatch.setenv("PERSPECTIVE_GROQ_MODEL", "test-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-test-model")
     monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content="I think this matters."))
 
     result = _simulate(payload)
@@ -71,19 +73,19 @@ def test_llm_stub_labels_reactions_llm_but_rounds_stay_template(payload, monkeyp
     assert result["generation"] == {
         "reactions": {"llm": 2, "fallback_template": 0},
         "rounds": "template",
-        "model": "test-model",
+        "model": "gpt-test-model",
     }
     node = _generated_node(result)
     for reaction in node["data"]["reactions"]:
         assert reaction["generation"] == "llm"
-        assert reaction["model"] == "test-model"
+        assert reaction["model"] == "gpt-test-model"
         assert reaction["reaction"] == "I think this matters."
         assert "fallback_reason" not in reaction
     _assert_rounds_are_template(node["data"]["rounds"])
 
 
 def test_llm_call_failure_is_labelled_with_reason(payload, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(
         simulator_service.httpx, "Client", make_fake_client(error=httpx.ConnectError("boom"))
     )
@@ -98,7 +100,7 @@ def test_llm_call_failure_is_labelled_with_reason(payload, monkeypatch):
 
 
 def test_empty_llm_content_is_labelled_with_reason(payload, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content="   "))
 
     result = _simulate(payload)
@@ -124,8 +126,8 @@ def test_analysis_node_and_news_node_carry_labels(payload):
 
 
 def test_route_returns_labels(payload, monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "test-key")
-    monkeypatch.setenv("PERSPECTIVE_GROQ_MODEL", "test-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-test-model")
     monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content="Stubbed reply"))
 
     # The controller holds a module-level service; its _fetch_globe_events is patched by conftest.
@@ -137,7 +139,7 @@ def test_route_returns_labels(payload, monkeypatch):
     body = response.json()
     assert body["simulated"] is True
     assert body["simulation_notice"]
-    assert body["generation"]["model"] == "test-model"
+    assert body["generation"]["model"] == "gpt-test-model"
     node = next(n for n in body["nodes"] if n["id"] == "debate-n1")
     assert all(r["generation"] == "llm" for r in node["data"]["reactions"])
     assert all(r["generation"] == "template" for r in node["data"]["rounds"])
@@ -152,8 +154,8 @@ def test_route_fallback_labels_without_key(payload):
     assert body["generation"]["reactions"] == {"llm": 0, "fallback_template": 2}
 
 
-def test_legacy_groq_function_still_returns_text():
-    text = simulator_service._generate_persona_reaction_via_groq(
+def test_text_only_helper_still_returns_text():
+    text = simulator_service._generate_persona_reaction_via_llm(
         persona_name="Alice",
         persona_traits=[],
         persona_prompt="",
@@ -163,3 +165,51 @@ def test_legacy_groq_function_still_returns_text():
         reports=[],
     )
     assert isinstance(text, str) and text
+
+
+def _written_rounds(speakers, count):
+    return json.dumps({"summary": "They split on who pays.", "rounds": [
+        {"summary": f"Shift {i}", "turns": [{"persona": s, "text": f"{s} turn {i}"} for s in speakers]}
+        for i in range(1, count + 1)
+    ]})
+
+
+def test_rounds_are_written_by_the_model_when_it_answers_in_shape(payload, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(simulator_service.httpx, "Client",
+                        make_fake_client(content=_written_rounds(["Alice", "Bob"], 2)))
+
+    result = _simulate(payload)
+
+    data = _generated_node(result)["data"]
+    assert data["summary"] == "They split on who pays."
+    assert result["generation"]["rounds"] == data["generation"]["rounds"] == "llm"
+    assert [r["generation"] for r in data["rounds"]] == ["llm", "llm"]
+    assert [t["text"] for t in data["rounds"][1]["turns"]] == ["Alice turn 2", "Bob turn 2"]
+
+
+@pytest.mark.parametrize("content", [
+    _written_rounds(["Alice", "Mallory"], 2),
+    _written_rounds(["Alice", "Bob"], 1),
+    '{"rounds": "none"}',
+])
+def test_malformed_written_rounds_fall_back_to_the_template(payload, monkeypatch, content):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content=content))
+
+    result = _simulate(payload)
+
+    assert result["generation"]["rounds"] == "template"
+    _assert_rounds_are_template(_generated_node(result)["data"]["rounds"])
+
+
+def test_each_headline_keeps_its_own_reactions_when_written_side_by_side(payload, monkeypatch):
+    monkeypatch.setattr(simulator_service, "_generate_persona_reaction_with_source",
+                        lambda **kw: (f"{kw['persona_name']} on {kw['news_title']}", "llm", "m", None))
+    payload["nodes"].append({"id": "n2", "type": "news", "position": {"x": 0, "y": 0}, "data": {"label": "Second story"}})
+    payload["edges"].append({"id": "e4", "source": "d1", "target": "n2"})
+
+    outputs = {n["id"]: n["data"]["reactions"] for n in _simulate(payload)["nodes"] if n["data"].get("generated_output")}
+
+    assert [r["reaction"] for r in outputs["debate-n1"]] == ["Alice on Port strike widens", "Bob on Port strike widens"]
+    assert [r["reaction"] for r in outputs["debate-n2"]] == ["Alice on Second story", "Bob on Second story"]
