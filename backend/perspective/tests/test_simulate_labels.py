@@ -64,7 +64,7 @@ def test_no_key_everything_labelled_fallback_and_template(payload):
 
 def test_llm_stub_labels_reactions_llm_but_rounds_stay_template(payload, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-test-model")
+    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-6-test")
     monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content="I think this matters."))
 
     result = _simulate(payload)
@@ -73,12 +73,12 @@ def test_llm_stub_labels_reactions_llm_but_rounds_stay_template(payload, monkeyp
     assert result["generation"] == {
         "reactions": {"llm": 2, "fallback_template": 0},
         "rounds": "template",
-        "model": "gpt-test-model",
+        "model": "gpt-6-test",
     }
     node = _generated_node(result)
     for reaction in node["data"]["reactions"]:
         assert reaction["generation"] == "llm"
-        assert reaction["model"] == "gpt-test-model"
+        assert reaction["model"] == "gpt-6-test"
         assert reaction["reaction"] == "I think this matters."
         assert "fallback_reason" not in reaction
     _assert_rounds_are_template(node["data"]["rounds"])
@@ -127,7 +127,7 @@ def test_analysis_node_and_news_node_carry_labels(payload):
 
 def test_route_returns_labels(payload, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-test-model")
+    monkeypatch.setenv("PERSPECTIVE_LLM_MODEL", "gpt-6-test")
     monkeypatch.setattr(simulator_service.httpx, "Client", make_fake_client(content="Stubbed reply"))
 
     # The controller holds a module-level service; its _fetch_globe_events is patched by conftest.
@@ -139,7 +139,7 @@ def test_route_returns_labels(payload, monkeypatch):
     body = response.json()
     assert body["simulated"] is True
     assert body["simulation_notice"]
-    assert body["generation"]["model"] == "gpt-test-model"
+    assert body["generation"]["model"] == "gpt-6-test"
     node = next(n for n in body["nodes"] if n["id"] == "debate-n1")
     assert all(r["generation"] == "llm" for r in node["data"]["reactions"])
     assert all(r["generation"] == "template" for r in node["data"]["rounds"])

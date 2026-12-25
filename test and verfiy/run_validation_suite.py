@@ -128,7 +128,7 @@
 #     Args:
 #         levels:                  List of level keys to run, e.g. ["LEVEL_1_basic_lookups"].
 #                                  Pass None to run all levels.
-#         sleep_between_queries:   Seconds to wait between queries (Groq rate limit buffer).
+#         sleep_between_queries:   Seconds to wait between queries (OpenAI rate limit buffer).
 #         max_retries:             Retry attempts on rate limit errors.
 #         output_file:             Path to save final results JSON.
 #     """

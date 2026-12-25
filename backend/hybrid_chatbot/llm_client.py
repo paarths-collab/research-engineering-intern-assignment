@@ -1,7 +1,7 @@
 """
 hybrid_chatbot/llm_client.py
 ---------------------------
-Chatbot-facing wrapper around the shared LLM provider (see llm_models.py).
+Chatbot-facing wrapper around the shared OpenAI call (see llm_models.py).
 """
 
 from __future__ import annotations
@@ -21,10 +21,6 @@ class LLMClient:
     @property
     def api_key(self) -> str:
         return self.config.api_key
-
-    @property
-    def base_url(self) -> str:
-        return self.config.base_url
 
     @property
     def model(self) -> str:

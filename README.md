@@ -106,7 +106,7 @@ Online discussions today are not purely organic — they are shaped by narrative
 
 ### AI & LLM
 - **Client**: every mounted module calls the OpenAI Chat Completions API through `backend/llm_models.py`
-- **Model**: `gpt-6.1-terra` by default; change it with `OPENAI_MODEL`. Groq still works with `LLM_PROVIDER=groq` and `GROQ_API_KEY`.
+- **Model**: `gpt-6.1-terra` by default; change it with `OPENAI_MODEL`.
 - **Retrieval**: lexical token overlap and keyword-template SQL. No embeddings, vector store, or RAG framework on the mounted API.
 
 ### Deployment
@@ -166,8 +166,8 @@ npm run snapshots -- --ai  # also saves AI answers (uses the backend's LLM key)
 
 | Area | Variables |
 |---|---|
-| LLM (all modules) | `OPENAI_API_KEY`, `OPENAI_MODEL`, `LLM_PROVIDER` (`openai` or `groq`; when empty, OpenAI is used if its key is set) |
-| Chatbot LLM overrides (optional) | `HYBRID_LLM_API_KEY`, `HYBRID_LLM_MODEL`, `HYBRID_LLM_BASE_URL` |
+| LLM (all modules) | `OPENAI_API_KEY`, `OPENAI_MODEL` |
+| Model overrides per feature (optional, OpenAI models only) | `HYBRID_LLM_MODEL`, `PERSPECTIVE_LLM_MODEL`, `PRIMARY_MODEL`, `FAST_MODEL`, `HIGH_MODEL`, `LITE_MODEL`, `LLM_MODEL` |
 | Chatbot data | `HYBRID_DATA_DIR` (or `DATA_PATH`, `DATA_DIR`); `HYBRID_SQL_DB` or `HYBRID_SQL_DB_PATH` (DuckDB file); `HYBRID_REBUILD_SQL=1` |
 | Perspective | `PERSPECTIVE_GLOBE_API_URL` |
 | Globe | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT`, `REDDIT_SUBREDDITS`, `NEWSAPI_KEY`, `NEWSDATA_KEY`, `GNEWS_KEY`, `TAVILY_API_KEY`, `CURRENTS_API_KEY` |

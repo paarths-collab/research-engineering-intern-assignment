@@ -2,7 +2,7 @@ import os
 import json
 import time
 import praw
-from groq import Groq
+from openai import OpenAI
 from geopy.geocoders import Nominatim
 from dotenv import load_dotenv
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
@@ -27,9 +27,9 @@ reddit = praw.Reddit(
 analyzer = SentimentIntensityAnalyzer()
 
 # -------------------------------
-# Initialize Groq
+# Initialize OpenAI
 # -------------------------------
-groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 # -------------------------------
 # Rate Limit Decorator
@@ -80,14 +80,13 @@ geo_cache = {}
 import re
 
 @with_rate_limit_retry()
-def _call_groq(prompt, system_message="You extract primary event locations and return only raw JSON arrays.", model="openai/gpt-oss-20b", temperature=0):
-    return groq_client.chat.completions.create(
+def _call_openai(prompt, system_message="You extract primary event locations and return only raw JSON arrays.", model=os.getenv("OPENAI_MODEL") or "gpt-6.1-terra"):
+    return openai_client.chat.completions.create(
         model=model,
         messages=[
             {"role": "system", "content": system_message},
             {"role": "user", "content": prompt}
         ],
-        temperature=temperature
     )
 
 def extract_event_location(text):
@@ -105,7 +104,7 @@ def extract_event_location(text):
     {text}
     """
 
-    response = _call_groq(prompt)
+    response = _call_openai(prompt)
     content = response.choices[0].message.content.strip()
     print("RAW LLM OUTPUT:", content)
 
@@ -310,7 +309,7 @@ def generate_narrative_intel(cluster, meta, interaction, advanced, mood):
     Return ONLY valid JSON.
     """
 
-    response = _call_groq(prompt, system_message="You extract geopolitical intelligence and return only raw JSON.", model="openai/gpt-oss-20b", temperature=0.1)
+    response = _call_openai(prompt, system_message="You extract geopolitical intelligence and return only raw JSON.")
     content = response.choices[0].message.content.strip()
 
     # Generic cleaning
@@ -343,7 +342,7 @@ def get_audience_mood(events):
     Total emotions must be 100%.
     """
 
-    response = _call_groq(prompt, system_message="Return only valid JSON.", model="openai/gpt-oss-20b", temperature=0.1)
+    response = _call_openai(prompt, system_message="Return only valid JSON.")
     content = response.choices[0].message.content.strip()
     content = re.sub(r"```.*?```", "", content, flags=re.DOTALL)
     match = re.search(r"\{.*\}", content, re.DOTALL)

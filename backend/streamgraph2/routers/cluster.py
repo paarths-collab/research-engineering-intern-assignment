@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -28,12 +29,12 @@ router = APIRouter(tags=["Cluster Intelligence"])
 
 # ── Shared cache (ai_cache.json, same file used by hybrid_crew) ──
 _CACHE_PATH = Path(os.getenv("DATA_PATH") or Path(__file__).resolve().parents[3] / "data") / "ai_cache.json"
-_FAILED_BRIEF = ("[Analysis unavailable", "[GROQ_API_KEY not configured")
+_FAILED_BRIEF = re.compile(r"\[(Analysis unavailable|\w+_API_KEY not configured)")
 
 
 def _usable(entry: dict) -> bool:
     """False for failures that older versions cached as if they were results."""
-    if entry.get("llm_error") or str(entry.get("brief") or "").startswith(_FAILED_BRIEF):
+    if entry.get("llm_error") or _FAILED_BRIEF.match(str(entry.get("brief") or "")):
         return False
     return "topics" not in entry or bool(entry["topics"])
 

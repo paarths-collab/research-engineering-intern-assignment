@@ -64,7 +64,7 @@ def _build_crew(pipeline_result: Dict) -> "Crew":
 
     # Initialize LLM properly from config
     config = llm_config("LLM_MODEL")
-    llm = LLM(model=f"{config.provider}/{config.model}", api_key=config.api_key, base_url=config.base_url)
+    llm = LLM(model=f"openai/{config.model}", api_key=config.api_key)
 
     # ── Agent definitions ─────────────────────────────────────
 

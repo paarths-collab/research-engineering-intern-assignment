@@ -2,6 +2,7 @@ from api_security import consume_provider_call, count_async_httpx_redirect
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 import asyncio
 import json
 import os
@@ -699,6 +700,24 @@ Rules:
     return {"cached": False, **result}
 
 
+def _dated_titles(posts: list[dict], articles: list[dict]) -> list[dict]:
+    """Posts and articles with their dates, oldest first, so a date is never shown without its source."""
+    items = [(p.get("timestamp"), "reddit", p.get("title")) for p in posts]
+    items += [(a.get("published"), a.get("source") or "news", a.get("title")) for a in articles]
+
+    def when(value) -> float:
+        for parse in (parsedate_to_datetime, lambda v: datetime.fromisoformat(v.replace("Z", "+00:00"))):
+            try:
+                parsed = parse(str(value))
+                return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+            except (TypeError, ValueError):
+                continue
+        return float("inf")
+
+    dated = sorted((item for item in items if item[0] and item[2]), key=lambda item: when(item[0]))
+    return [{"date": str(date), "source": source, "title": title} for date, source, title in dated]
+
+
 @router.post("/{event_id}/analyze")
 async def event_analysis_workflow(
     event_id: str,
@@ -764,10 +783,10 @@ Reddit posts:
 News articles:
 {json.dumps([a.get('title') for a in aggregation['news']['articles'][:10]], ensure_ascii=False)}
 
-Timeline:
-{json.dumps(aggregation['timeline'][:20], ensure_ascii=False)}
+Publication dates (when each item was posted or published, not when things happened):
+{json.dumps(_dated_titles(reddit_ctx.get('top_posts', []), articles)[-20:], ensure_ascii=False)}
 
-Return plain text with these exact sections:
+Return markdown with these exact sections:
 
 **Event Summary**
 **Key Developments**
@@ -781,6 +800,7 @@ Rules:
 - Use bullet points under Key Developments and Scenario Outlook and Potential Implications.
 - In Sentiment Decomposition, compare tone, intensity, and direction (escalatory/de-escalatory) across Reddit and news.
 - Explicitly flag where sentiment appears organic vs coordinated or agenda-driven.
+- In Timeline of the Event, use only the dated items above. Never invent what happened on a date.
 - State confidence for major conclusions when evidence is mixed."""
 
     try:

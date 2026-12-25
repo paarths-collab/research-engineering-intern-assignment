@@ -123,9 +123,9 @@
 #         actual_sub = next((s for s in _store.subreddits if s.lower() == req.subreddit.lower()), None)
 #         if not actual_sub:
 #             raise HTTPException(404, f"Unknown subreddit: {req.subreddit}")
-#         api_key = _os.getenv("GROQ_API_KEY")
+#         api_key = _os.getenv("OPENAI_API_KEY")
 #         if not api_key:
-#             raise HTTPException(500, "GROQ_API_KEY not set")
+#             raise HTTPException(500, "OPENAI_API_KEY not set")
 #         payload = get_subreddit_summary_payload(_store, actual_sub)
 #         brief = await generate_brief(payload, api_key)
 #         return {"subreddit": actual_sub, "brief": brief, "payload": payload}
@@ -143,7 +143,7 @@
 #         import httpx
 #         from polarize_1.compute import get_domain_posts
 
-#         api_key = _os.getenv("GROQ_API_KEY")
+#         api_key = _os.getenv("OPENAI_API_KEY")
 #         data_dir = Path(__file__).resolve().parent / ".." / "data"
 #         cache_file = data_dir / "ai_cache.json"
         
@@ -180,10 +180,10 @@
 #             try:
 #                 async with httpx.AsyncClient(timeout=15.0) as client:
 #                     resp = await client.post(
-#                         "https://api.groq.com/openai/v1/chat/completions",
+#                         "https://api.openai.com/v1/chat/completions",
 #                         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
 #                         json={
-#                             "model": "openai/gpt-oss-20b",
+#                             "model": "gpt-6.1-terra",
 #                             "messages": [{"role": "user", "content": prompt}],
 #                             "max_tokens": 300,
 #                         },
@@ -192,7 +192,7 @@
 #                         data = resp.json()
 #                         analysis = data["choices"][0]["message"]["content"].strip()
 #             except Exception as e:
-#                 log.warning("Groq domain analysis failed: %s", e)
+#                 log.warning("OpenAI domain analysis failed: %s", e)
 
 #         # 4. Fallback if no API key or failed
 #         if not analysis:

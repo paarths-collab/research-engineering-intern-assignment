@@ -21,7 +21,7 @@ import logging
 from typing import Literal, List, Optional
 
 from pydantic import BaseModel, Field
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_tool_calling_agent
 from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain.schema import SystemMessage, HumanMessage
@@ -146,7 +146,7 @@ Return a PlannerOutput JSON with 'sub_tasks' and 'overall_strategy'."""
 class PlannerAgent:
     """Decomposes a complex query into typed retrieval sub-tasks. 1 LLM call, no tools."""
 
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._structured_llm = llm.with_structured_output(PlannerOutput)
 
     def plan(self, query: str) -> PlannerOutput:
@@ -188,7 +188,7 @@ Return route and one-sentence reason."""
 class RouterAgent:
     """Picks the execution mode. 1 LLM call, no tools, structured output."""
 
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._structured_llm = llm.with_structured_output(RouteDecision)
 
     def decide(self, query: str, plan: PlannerOutput) -> RouteDecision:
@@ -236,7 +236,7 @@ Return ONLY this JSON: {{"evidence": "<paste raw tool output here, unmodified>"}
 
 
 class SQLAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._llm = llm
 
     def run(self, query: str) -> EvidencePayload:
@@ -281,7 +281,7 @@ Return ONLY this JSON: {"evidence": "<paste raw search results here, unmodified>
 
 
 class VectorAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._llm = llm
 
     def run(self, query: str) -> EvidencePayload:
@@ -324,7 +324,7 @@ STRICT RULES:
 
 
 class ForensicAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._structured_llm = llm.with_structured_output(ForensicReport)
 
     def run(
@@ -379,7 +379,7 @@ Return a ReviewReport JSON."""
 
 
 class ReviewerAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._structured_llm = llm.with_structured_output(ReviewReport)
 
     def review(

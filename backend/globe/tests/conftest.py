@@ -8,7 +8,7 @@ import asyncio
 # Set test env vars BEFORE importing app modules
 os.environ.setdefault("REDDIT_CLIENT_ID", "test_id")
 os.environ.setdefault("REDDIT_CLIENT_SECRET", "test_secret")
-os.environ.setdefault("GROQ_API_KEY", "test_groq_key")
+os.environ.setdefault("OPENAI_API_KEY", "test_openai_key")
 os.environ.setdefault("DUCKDB_PATH", ":memory:")
 os.environ.setdefault("DATA_DIR", "tests/outputs")
 os.environ.setdefault("LOG_DIR", "tests/logs")

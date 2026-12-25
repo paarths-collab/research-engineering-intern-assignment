@@ -1077,10 +1077,7 @@ def _summarize_generation(reactions: list[dict]) -> dict:
 
 
 def _perspective_llm_config():
-    return llm_config(
-        "PERSPECTIVE_LLM_MODEL", "PERSPECTIVE_GROQ_MODEL", groq_default="openai/gpt-oss-120b",
-        key_env="PERSPECTIVE_LLM_API_KEY", base_env="PERSPECTIVE_LLM_BASE_URL",
-    )
+    return llm_config("PERSPECTIVE_LLM_MODEL")
 
 
 # Longer exchanges would outlast the request timeout, so they use the template instead.

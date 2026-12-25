@@ -10,8 +10,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv(Path("backend/.env"))
 
-print(f"GROQ_API_KEY loaded: {'YES' if os.getenv('GROQ_API_KEY') else 'NO — check backend/.env'}")
-print(f"API key prefix: {os.getenv('GROQ_API_KEY', '')[:8]}...")
+print(f"OPENAI_API_KEY loaded: {'YES' if os.getenv('OPENAI_API_KEY') else 'NO — check backend/.env'}")
+print(f"API key prefix: {os.getenv('OPENAI_API_KEY', '')[:8]}...")
 print()
 
 try:

@@ -5,8 +5,7 @@ import { forgetSaved } from '../../lib/backendWake.mjs';
 import { useBackend } from '../../lib/useBackend';
 import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import AiReport from "../../components/AiReport";
 import NarrativeTimelineChart from "@/components/stream/NarrativeTimelineChart";
 
 const ACCENT = "#FFB800";
@@ -324,9 +323,12 @@ export default function StreamPage() {
                   <div className="px-4 py-3 text-[11px]"
                     style={{ background: "rgba(239,83,80,0.07)", border: "1px solid rgba(239,83,80,0.2)", color: "#EF9A9A" }}>
                     ⚠ {topicsError}
+                    <button type="button" onClick={() => handleDateClick(selectedDate)} className="ml-3 font-bold underline underline-offset-2">
+                      Try again
+                    </button>
                   </div>
                 )}
-                {topics && !topicsLoading && topics.length === 0 && (
+                {topics && !topicsLoading && !topicsError && topics.length === 0 && (
                   <p className="text-[10px] text-white/20 py-4 text-center uppercase tracking-widest">
                     No topics extracted for this window
                   </p>
@@ -384,9 +386,8 @@ export default function StreamPage() {
                     </div>
 
                     <div className="p-4" style={{ background: "rgba(0,0,0,0.3)", border: `1px solid ${GOLD}10` }}>
-                      <div className="prose prose-invert prose-sm max-w-none"
-                        style={{ "--tw-prose-headings": GOLD, "--tw-prose-body": "rgba(255,255,255,0.78)" }}>
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{analysis.brief}</ReactMarkdown>
+                      <div className="text-sm">
+                        <AiReport>{analysis.brief}</AiReport>
                       </div>
                     </div>
 

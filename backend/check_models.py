@@ -5,9 +5,9 @@ from dotenv import load_dotenv
 load_dotenv(dotenv_path=".env")
 
 headers = {
-    "Authorization": f"Bearer {os.getenv('GROQ_API_KEY')}"
+    "Authorization": f"Bearer {os.getenv('OPENAI_API_KEY')}"
 }
-r = requests.get("https://api.groq.com/openai/v1/models", headers=headers)
+r = requests.get("https://api.openai.com/v1/models", headers=headers)
 try:
     models = r.json().get('data', [])
     print("Available Models:")

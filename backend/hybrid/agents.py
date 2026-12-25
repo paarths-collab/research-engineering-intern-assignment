@@ -26,7 +26,7 @@ import logging
 from typing import Optional
 
 from pydantic import BaseModel, Field
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from langchain.agents import AgentExecutor, create_tool_calling_agent
 from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain.schema import SystemMessage
@@ -95,7 +95,7 @@ Return ONLY this JSON structure:
 
 
 class SQLAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._structured_llm = llm.with_structured_output(EvidencePayload)
         self._llm = llm
 
@@ -148,7 +148,7 @@ Return ONLY this JSON structure:
 
 
 class VectorAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         self._llm = llm
 
     def run(self, query: str) -> EvidencePayload:
@@ -198,7 +198,7 @@ STRICT RULES:
 
 
 class ForensicAgent:
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         # Bind structured output directly — no tools, no agent loop
         self._structured_llm = llm.with_structured_output(ForensicReport)
 

@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from datetime import datetime, timezone
 from app.config import get_settings
-from llm_models import active_provider, llm_ready
+from llm_models import llm_ready
 from app.database.connection import get_connection
 from app.utils.geocoder import get_cache_size
 
@@ -32,7 +32,7 @@ async def health_detailed():
         checks["database"] = f"error: {e}"
 
     # API keys configured
-    checks["llm_provider"] = active_provider()
+    checks["llm_provider"] = "openai"
     checks["llm_configured"] = llm_ready()
     checks["reddit_configured"] = bool(settings.REDDIT_CLIENT_ID)
     checks["newsapi_configured"] = bool(settings.NEWSAPI_KEY)

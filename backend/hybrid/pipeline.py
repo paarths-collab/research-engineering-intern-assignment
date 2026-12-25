@@ -20,7 +20,7 @@ Fix 6: Production hardening:
 import sys
 import io
 import os
-from llm_models import groq_model
+from llm_models import llm_config
 import re
 import time
 import asyncio
@@ -30,7 +30,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from .validation_utils import parse_evidence, metric_value_grounded
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 
 # Force UTF-8 on Windows
 os.environ.setdefault("PYTHONUTF8", "1")
@@ -42,7 +42,6 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 
 _env_path = Path(r"C:\Users\Paarth\Coding\simppl\research-engineering-intern-assignment\backend\.env")
 load_dotenv(dotenv_path=_env_path)
-os.environ["GROQ_API_KEY"] = os.getenv("GROQ_API_KEY", "")
 
 from hybrid.orchestrator import OrchestratorAgent, RouteDecision
 from hybrid.agents import SQLAgent, VectorAgent, ForensicAgent, ForensicReport, EvidencePayload
@@ -55,11 +54,8 @@ _SQL_TIMEOUT    = int(os.getenv("SQL_AGENT_TIMEOUT",    "90"))
 _VECTOR_TIMEOUT = int(os.getenv("VECTOR_AGENT_TIMEOUT", "60"))
 
 # ── Shared LLM instance ────────────────────────────────────────────────────────
-_llm = ChatGroq(
-    api_key=os.getenv("GROQ_API_KEY"),
-    model=groq_model("HIGH_MODEL"),
-    temperature=0,
-)
+_config = llm_config("HIGH_MODEL")
+_llm = ChatOpenAI(api_key=_config.api_key or "missing", model=_config.model, temperature=1)  # reasoning models accept only 1
 
 # ── Agent singletons ───────────────────────────────────────────────────────────
 _orchestrator = OrchestratorAgent(_llm)

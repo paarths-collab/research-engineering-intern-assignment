@@ -16,7 +16,7 @@ All agents are bounded (no recursive loops). Guardrails at tool layer.
 """
 
 import os
-from llm_models import groq_model
+from llm_models import llm_config
 import re
 import sys
 import io
@@ -28,7 +28,7 @@ from typing import Optional
 from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from langchain.schema import SystemMessage, HumanMessage
 
 # ── Force UTF-8 on Windows ─────────────────────────────────────────────────────
@@ -42,7 +42,6 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 # ── Load env ───────────────────────────────────────────────────────────────────
 _env_path = Path(r"C:\Users\Paarth\Coding\simppl\research-engineering-intern-assignment\backend\.env")
 load_dotenv(dotenv_path=_env_path)
-os.environ["GROQ_API_KEY"] = os.getenv("GROQ_API_KEY", "")
 
 # ── Imports from hybrid (shared tools/constants) and hybrid_crew (new agents) ──
 from hybrid.constants import VALID_SUBREDDITS, INTERNAL_KEY_COLUMNS
@@ -69,11 +68,8 @@ _RATE_LIMIT_SIGNALS = (
 )
 
 # ── Shared LLM instance ────────────────────────────────────────────────────────
-_llm = ChatGroq(
-    api_key=os.getenv("GROQ_API_KEY"),
-    model=groq_model("HIGH_MODEL"),
-    temperature=0,
-)
+_config = llm_config("HIGH_MODEL")
+_llm = ChatOpenAI(api_key=_config.api_key or "missing", model=_config.model, temperature=1)  # reasoning models accept only 1
 
 # ── Agent singletons ───────────────────────────────────────────────────────────
 _planner  = PlannerAgent(_llm)

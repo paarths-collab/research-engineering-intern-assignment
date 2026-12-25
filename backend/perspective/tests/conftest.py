@@ -49,10 +49,7 @@ def make_fake_client(content=None, error=None):
 
 @pytest.fixture(autouse=True)
 def _isolate_env(monkeypatch):
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    monkeypatch.delenv("PERSPECTIVE_GROQ_MODEL", raising=False)
     monkeypatch.setattr(
         simulator_service.PerspectiveSimulatorService,
         "_fetch_globe_events",

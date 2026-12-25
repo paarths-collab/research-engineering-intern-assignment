@@ -1,6 +1,7 @@
 "use client";
 
 import { apiFetch } from '../../lib/apiClient.mjs';
+import AiReport from '../../components/AiReport';
 import { forgetSaved } from '../../lib/backendWake.mjs';
 import { useBackend } from '../../lib/useBackend';
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -576,8 +577,8 @@ export default function IntelligencePage() {
                       );
                     })()}
                     <div className="flex items-center gap-2 mt-2">
-                      <span className="w-8 h-0.5 bg-amber-400 shadow-[0_0_8px_#fbbf24]" />
-                        <span className="text-[9px] text-white/40 uppercase">Spread sequence</span>
+                      <span className="w-8 h-0.5 bg-green-500 shadow-[0_0_8px_#22c55e]" />
+                        <span className="text-[9px] text-white/40 uppercase">Spread, numbered in order</span>
                     </div>
                 </div>
             )}
@@ -898,9 +899,9 @@ export default function IntelligencePage() {
                       Maximize AI View
                     </button>
                   </div>
-                  <pre className="mt-3 whitespace-pre-wrap text-[10px] leading-relaxed max-h-56 overflow-y-auto" style={{ color: "rgba(255,255,255,0.78)" }}>
-                    {analysisReport}
-                  </pre>
+                  <div className="mt-3 max-h-56 overflow-y-auto text-[11px]">
+                    <AiReport accent="#FACC15">{analysisReport}</AiReport>
+                  </div>
                 </>
               )}
             </div>
@@ -926,9 +927,9 @@ export default function IntelligencePage() {
                 </div>
 
                 <div className="flex-1 min-h-0 overflow-y-auto p-4" style={{ scrollbarWidth: "thin" }}>
-                  <pre className="whitespace-pre-wrap text-[11px] leading-relaxed" style={{ color: "rgba(255,255,255,0.9)" }}>
-                    {analysisReport || "No AI analysis available yet. Click Analyze Narrative first."}
-                  </pre>
+                  <div className="text-[13px]">
+                    <AiReport accent="#FACC15">{analysisReport || "No AI analysis available yet. Click Analyze Narrative first."}</AiReport>
+                  </div>
                 </div>
               </div>
             )}

@@ -17,6 +17,10 @@
 import { useRef, useEffect, useCallback } from "react";
 import { DataSet, Network } from "vis-network/standalone";
 
+const SPREAD_GREEN = "#22C55E";
+const STEP_PREFIX = "step::"; // links added only to show a spread path
+const removeSteps = (edges) => edges.remove(edges.getIds().filter((id) => String(id).startsWith(STEP_PREFIX)));
+
 // ── vis-network options ───────────────────────────────────────────────────────
 const VIS_OPTIONS = {
   layout: {
@@ -249,6 +253,7 @@ export default function IntelligenceGraph({
     if (!net || !graphData || !nodesDS || !edgesDS) {
       return;
     }
+    removeSteps(edgesDS); // a spread step is not a real link, so it must not count as a neighbour
 
     if (!selectedNodeId) {
       const resetNodes = Array.from(baseNodesRef.current.values()).map((n) => ({
@@ -331,51 +336,47 @@ export default function IntelligenceGraph({
   // ── Narrative Overlay Highlight ──────────────────────────────────────────
   useEffect(() => {
     const net = networkRef.current;
-    if (!net || !edgesRef.current || selectedNodeId) return;
+    if (!net || !edgesRef.current) return;
 
     const edgesDS = edgesRef.current;
-    const allEdges = edgesDS.get();
+    // Clear the previous path: its added links and step numbers.
+    removeSteps(edgesDS);
+    edgesDS.update(edgesDS.get().filter((e) => e.label).map((e) => ({ id: e.id, label: " " })));
+    if (selectedNodeId || overlayEdges.length === 0) return;
 
-    if (overlayEdges.length === 0) {
-      // Restore default edge opacities/widths if no overlay
-      const updates = allEdges.map(e => ({
-        id: e.id,
-        color: { opacity: 0.35, color: e.color?.color || "rgba(148,163,184,0.5)" },
-        width: 1
-      }));
-      edgesDS.update(updates);
-      return;
-    }
-
-    // Match overlay edges (source -> target) to graph edges
-    const overlayEdgeSet = new Set(overlayEdges.map(oe => `${oe.source}→${oe.target}`));
-    const matchedIds = [];
-
-    const updates = allEdges.map(e => {
-        const key = `${e.from}→${e.to}`;
-        const isMatched = overlayEdgeSet.has(key);
-        if (isMatched) matchedIds.push(e.id);
-
-        return {
-            id: e.id,
-            color: { 
-            opacity: isMatched ? 1.0 : 0.2,
-          color: isMatched ? "#22C55E" : "rgba(148,163,184,0.45)" 
-            },
-            width: isMatched ? 5 : 1,
-        }
+    // Steps in order. A path can use the same link more than once.
+    const steps = new Map();
+    overlayEdges.forEach((step, i) => {
+      if (!nodesRef.current.get(step.source) || !nodesRef.current.get(step.target)) return;
+      const key = `${step.source}→${step.target}`;
+      const numbers = steps.get(key)?.numbers || [];
+      steps.set(key, { from: step.source, to: step.target, numbers: [...numbers, step.sequence_index ?? i + 1] });
+    });
+    const lit = (numbers) => ({
+      color: { color: SPREAD_GREEN, highlight: SPREAD_GREEN, hover: SPREAD_GREEN, opacity: 1 },
+      width: 5,
+      label: numbers.join(", "),
+      font: { color: "#ffffff", size: 13, strokeWidth: 4, strokeColor: "#052e16" },
     });
 
+    const drawn = new Set();
+    const updates = edgesDS.get().map((e) => {
+      const key = `${e.from}→${e.to}`;
+      const step = steps.get(key);
+      if (!step || drawn.has(key)) return { id: e.id, color: { opacity: 0.2, color: "rgba(148,163,184,0.45)" }, width: 1 };
+      drawn.add(key);
+      return { id: e.id, ...lit(step.numbers) };
+    });
+    // The graph has no link between some consecutive communities, so add one for those steps.
+    for (const [key, step] of steps) {
+      if (!drawn.has(key)) updates.push({ id: STEP_PREFIX + key, from: step.from, to: step.to, arrows: "to", ...lit(step.numbers) });
+    }
     edgesDS.update(updates);
-    
-    // Select matched edges and nodes
-    if (matchedIds.length > 0) {
-        const nodeIds = Array.from(new Set(overlayEdges.flatMap(oe => [oe.source, oe.target])));
-        net.selectNodes(nodeIds, false);
-        net.selectEdges(matchedIds);
-        
-        // Fit view to overlay
-        net.fit({ nodes: nodeIds, animation: { duration: 700, easingFunction: "easeInOutQuad" } });
+
+    if (steps.size > 0) {
+      const nodeIds = Array.from(new Set([...steps.values()].flatMap((step) => [step.from, step.to])));
+      net.selectNodes(nodeIds, false);
+      net.fit({ nodes: nodeIds, animation: { duration: 700, easingFunction: "easeInOutQuad" } });
     }
   }, [overlayEdges, selectedNodeId, graphData]);
 

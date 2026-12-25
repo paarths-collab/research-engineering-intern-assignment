@@ -108,22 +108,22 @@ export default function IntelligenceBrief({ subreddit = "politics" }) {
                   </li>
                 ),
                 table: ({ children }) => (
-                  <div className="overflow-x-auto my-4">
+                  <div className="overflow-x-auto my-4 border border-white/25">
                     <table className="w-full border-collapse text-xs font-mono">
                       {children}
                     </table>
                   </div>
                 ),
                 thead: ({ children }) => (
-                  <thead className="border-b border-[#1f1f23]">{children}</thead>
+                  <thead className="bg-white/10">{children}</thead>
                 ),
                 th: ({ children }) => (
-                  <th className="text-left py-2 px-3 text-[9px] text-[#3b82f6] tracking-widest uppercase">
+                  <th className="border border-white/25 text-left align-top py-2 px-3 text-[9px] text-[#3b82f6] tracking-widest uppercase">
                     {children}
                   </th>
                 ),
                 td: ({ children }) => (
-                  <td className="py-1.5 px-3 text-[#71717a] border-b border-[#0f0f10]">
+                  <td className="border border-white/20 align-top py-2 px-3 text-[#a1a1aa]">
                     {children}
                   </td>
                 ),

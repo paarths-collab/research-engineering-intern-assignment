@@ -6,6 +6,7 @@ import { useBackend } from "../../lib/useBackend";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import AiReport from "../../components/AiReport";
 import { dataProvenance, sourceLabel } from "../../lib/dataProvenance.mjs";
 import { normalizePins } from "../../lib/globeData.mjs";
 
@@ -745,21 +746,8 @@ export default function GlobePage() {
                 ✕
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-6 text-sm text-[#e6eaf0] prose prose-invert prose-p:leading-6 prose-headings:text-[#FFB800] max-w-none">
-              {aiAnalysis.split("\n").map((line, i) => {
-                if (line.startsWith("**") && line.endsWith("**")) {
-                  return (
-                    <h3 key={i} className="text-[#FFB800] font-bold uppercase tracking-wider text-xs mt-6 mb-2 border-b border-white/10 pb-1">
-                      {line.replace(/\*\*/g, "")}
-                    </h3>
-                  );
-                }
-                if (line.startsWith("- ")) {
-                  return <li key={i} className="ml-4 text-white/80">{line.substring(2).replace(/\*\*/g, "")}</li>;
-                }
-                if (!line.trim()) return <br key={i} />;
-                return <p key={i} className="mb-2 text-white/80">{line.replace(/\*\*/g, "")}</p>;
-              })}
+            <div className="flex-1 overflow-y-auto p-6 text-sm">
+              <AiReport>{aiAnalysis}</AiReport>
             </div>
           </div>
         </div>

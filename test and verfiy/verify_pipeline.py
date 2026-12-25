@@ -4,7 +4,7 @@ verify_pipeline.py
 SimPPL-Ready Forensic Verification Suite
 
 Proves that data extracted by the pipeline meets minimum quality standards
-before it ever reaches the Groq LLM for narrative analysis.
+before it ever reaches the OpenAI model for narrative analysis.
 
 Checks:
   1. DDG Search Relevance      — Are returned links actually from the target domain?
@@ -243,7 +243,7 @@ def run_verification(
     check_corpus_gap(reddit_urls, web_urls)
 
     print(f"\n{'='*60}")
-    print(f"  ✅ Verification complete. Data is SimPPL-ready for Groq analysis.")
+    print(f"  ✅ Verification complete. Data is SimPPL-ready for OpenAI analysis.")
     print(f"{'='*60}\n")
 
 

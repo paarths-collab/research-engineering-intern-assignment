@@ -9,7 +9,7 @@ import asyncio
 import logging
 import json
 
-from llm_models import LLMError, chat_completion, llm_config
+from llm_models import LLMEmptyAnswer, LLMError, chat_completion, llm_config
 
 log = logging.getLogger(__name__)
 
@@ -18,12 +18,16 @@ _MAX_RETRIES     = 2    # attempts per call
 
 
 async def _call_llm(messages: list[dict], max_tokens: int = 800, temperature: float = 0.3) -> str:
-    """One chat completion, retried once after a short wait when rate limited."""
+    """One chat completion, retried once when it is empty or, after a short wait, rate limited."""
     for attempt in range(1, _MAX_RETRIES + 1):
         try:
             return await chat_completion(
                 messages, config=llm_config("LLM_MODEL"), max_tokens=max_tokens, temperature=temperature,
             )
+        except LLMEmptyAnswer:
+            if attempt == _MAX_RETRIES:
+                raise
+            log.warning("LLM answer was empty; retrying.")
         except LLMError as exc:
             if not exc.rate_limited or attempt == _MAX_RETRIES:
                 raise
@@ -69,7 +73,7 @@ Write EXACTLY 4 sections with these bold headings. Be forensic and analytical. N
 
 async def generate_event_brief(payload: dict) -> str:
     """
-    Call Groq LLM with the structured event payload.
+    Call OpenAI with the structured event payload.
     Returns the brief as a markdown string.
     """
     return await _call_llm(

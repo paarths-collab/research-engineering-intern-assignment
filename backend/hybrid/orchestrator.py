@@ -11,7 +11,7 @@ import logging
 from typing import Literal
 
 from pydantic import BaseModel
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from langchain.schema import HumanMessage, SystemMessage
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ class OrchestratorAgent:
     Falls back to 'hybrid' on any error (safe default).
     """
 
-    def __init__(self, llm: ChatGroq):
+    def __init__(self, llm: ChatOpenAI):
         # Bind structured output schema directly to the LLM
         self._structured_llm = llm.with_structured_output(RouteDecision)
 

@@ -36,7 +36,7 @@ if _HERE not in sys.path:
 
 # ── Inject stub env vars BEFORE config is imported ───────────
 os.environ.setdefault("DATABASE_URL",        "postgresql://user:pass@ep-real-host.us-east-2.aws.neon.tech/neondb?sslmode=require")
-os.environ.setdefault("GROQ_API_KEY", "gsk-test-key-000000000000")
+os.environ.setdefault("OPENAI_API_KEY", "test_openai_key")
 os.environ.setdefault("REDDIT_CLIENT_ID",    "test_id")
 os.environ.setdefault("REDDIT_CLIENT_SECRET","test_secret")
 os.environ.setdefault("NEWSAPI_KEY",         "test_newsapi")
@@ -104,7 +104,7 @@ class TestConfig(unittest.TestCase):
     def test_required_vars_present(self):
         import config
         self.assertIsInstance(config.DATABASE_URL, str)
-        self.assertIsInstance(config.GROQ_API_KEY, str)
+        self.assertIsInstance(config.OPENAI_API_KEY, str)
 
     def test_defaults_are_correct_types(self):
         import config
@@ -130,7 +130,7 @@ class TestConfig(unittest.TestCase):
                 importlib.reload(cfg)
 
     def test_missing_key_raises(self):
-        env = {k: v for k, v in os.environ.items() if k != "GROQ_API_KEY"}
+        env = {k: v for k, v in os.environ.items() if k != "OPENAI_API_KEY"}
         with patch.dict(os.environ, env, clear=True):
             with self.assertRaises(EnvironmentError):
                 import config as cfg

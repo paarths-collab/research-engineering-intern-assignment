@@ -21,8 +21,6 @@ langchain==0.3.13
 langchain-core==0.3.29
 langchain-community==0.3.13
 langchain-openai==0.2.13
-langchain-groq==0.2.3
-groq
 python-dotenv==1.0.1
 
 # ── Reddit ────────────────────────────────────────────────────

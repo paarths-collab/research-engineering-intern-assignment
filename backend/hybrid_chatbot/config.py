@@ -42,9 +42,8 @@ VECTOR_META_PATH = Path(os.getenv("HYBRID_VECTOR_META", DATA_DIR / "hybrid_vecto
 EMBED_MODEL_NAME = os.getenv("HYBRID_EMBED_MODEL", "disabled")
 
 def chat_llm_config():
-    """Provider, key and model for answers (HYBRID_LLM_* override the shared settings)."""
-    return llm_config("HYBRID_LLM_MODEL", "LITE_MODEL", "LLM_MODEL",
-                      key_env="HYBRID_LLM_API_KEY", base_env="HYBRID_LLM_BASE_URL")
+    """OpenAI key and model for answers. HYBRID_LLM_MODEL overrides the shared model."""
+    return llm_config("HYBRID_LLM_MODEL", "LITE_MODEL", "LLM_MODEL")
 
 # ── Dataset mapping (CSV -> SQL table) ───────────────────────────────────────
 CSV_TABLES: dict[str, str] = {

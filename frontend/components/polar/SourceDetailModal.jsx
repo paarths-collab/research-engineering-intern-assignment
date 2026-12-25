@@ -3,6 +3,7 @@
 import { apiFetch } from '../../lib/apiClient.mjs';
 import { forgetSaved } from '../../lib/backendWake.mjs';
 import { useEffect, useRef, useState } from "react";
+import AiReport from "../AiReport";
 import { motion, AnimatePresence } from "framer-motion";
 
 export default function SourceDetailModal({ source, isOpen, subreddit, onClose }) {
@@ -173,7 +174,7 @@ export default function SourceDetailModal({ source, isOpen, subreddit, onClose }
                                                 <span className="text-xs text-white/40 font-mono ml-1">Generating...</span>
                                             </div>
                                         ) : (
-                                            <p className="text-xs text-white/80 font-inter leading-relaxed">{intelResult}</p>
+                                            <div className="text-xs font-inter"><AiReport>{intelResult}</AiReport></div>
                                         )}
                                     </motion.div>
                                 )}

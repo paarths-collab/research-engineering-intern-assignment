@@ -49,7 +49,6 @@ class FakeLLM:
         self.calls: list[dict] = []
         self.api_key = "fake"
         self.model = "fake-model"
-        self.base_url = "http://fake.invalid"
 
     def generate(self, system_prompt, user_prompt, max_tokens=400):
         self.calls.append({"system": system_prompt, "user": user_prompt, "max_tokens": max_tokens})

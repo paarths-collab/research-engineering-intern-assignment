@@ -26,7 +26,7 @@ Each sub-app that fails to import is replaced with an empty `FastAPI()` and reco
    - A coverage or unavailability message when the SQL cannot answer.
    - An out-of-dataset message when neither the dataset nor the SQL is relevant and web search is off.
    - Optional web search (`web_search.py`: DuckDuckGo HTML results plus article text extraction).
-   - One LLM call (`llm_client.py`, OpenAI by default). If it fails, a labelled `fallback_template` answer is returned.
+   - One LLM call (`llm_client.py`, OpenAI). If it fails, a labelled `fallback_template` answer is returned.
 
 The DuckDB file is built by `build_db.py` or lazily by the API. Its date range is derived from the dated tables. It currently spans 2024-07-23 to 2025-02-18.
 
@@ -46,7 +46,7 @@ Non-debug responses include:
 - `sql`: `status` is one of `ok`, `not_applicable` (no template matched), `unavailable` (a required table or the database is missing), `insufficient_coverage` (no data for the window, entity, or values), or `error`. Also `description`, `query`, `rows`, `error`, `reason`, `coverage` (`status` is `full`, `partial`, `none`, or `not_applicable`), `params`, `tables`, `missing_tables`, `date_window`.
 - `retrieval`: `method` (`lexical_token_overlap`), `sql` (`keyword_template`), `embeddings` (`false`), `dataset_top_k`, `web` (`duckduckgo_html` or `disabled`).
 
-With `debug: true`, the response also includes `debug` (`llm_model`, `llm_base_url`, `web_search_enabled`) and keeps `route`, `timing`, `dataset_chunks`, and `web_articles`. Without debug, those four keys are removed.
+With `debug: true`, the response also includes `debug` (`llm_model`, `web_search_enabled`) and keeps `route`, `timing`, `dataset_chunks`, and `web_articles`. Without debug, those four keys are removed.
 
 ### Not on the mounted path
 
@@ -58,7 +58,7 @@ These files are not imported by `main.py` or by the chatbot pipeline. They are l
 
 ## Globe (`globe/`)
 
-- **Collection** (`app/pipeline/`). `ingestion.py` pulls recent posts from the subreddits in `REDDIT_SUBREDDITS` through asyncpraw. `news_correlator.py` searches Tavily, then NewsAPI, GNews, and NewsData. Geocoding and event analysis use the shared LLM client (`backend/llm_models.py`, OpenAI by default). `clustering` groups posts into events, and `orchestrator.py` runs the whole pipeline.
+- **Collection** (`app/pipeline/`). `ingestion.py` pulls recent posts from the subreddits in `REDDIT_SUBREDDITS` through asyncpraw. `news_correlator.py` searches Tavily, then NewsAPI, GNews, and NewsData. Geocoding and event analysis use the shared LLM client (`backend/llm_models.py`, OpenAI). `clustering` groups posts into events, and `orchestrator.py` runs the whole pipeline.
 - **Trigger.** Nothing schedules the pipeline. It runs only when `POST /api/globe/pipeline/run` (background) or `POST /api/globe/pipeline/run/sync` is called. `GET /api/globe/pipeline/status` reports the last run.
 - **Read routes.** `GET /api/globe/events/`, `/events/summary`, `/events/map`, `/events/{event_id}`. `GET /api/globe/health/` and `/health/detailed`.
 - **Analysis routes.** `POST /api/globe/events/news`, `/events/headline-analysis`, `/events/{event_id}/analyze`, `/events/ai-analysis`, `/events/{event_id}/news-analysis`, and `/events/{event_id}/ai-analysis`.

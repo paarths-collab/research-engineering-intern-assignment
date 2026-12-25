@@ -1,4 +1,4 @@
-"""Provider selection and request shape. No network: httpx is stubbed."""
+"""Model selection and request shape. No network: httpx is stubbed."""
 import asyncio
 import json
 import sys
@@ -10,8 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import llm_models as llm
 
-ENV = ("LLM_PROVIDER", "OPENAI_API_KEY", "GROQ_API_KEY", "GROQ_BASE_URL", "OPENAI_MODEL", "PRIMARY_MODEL",
-       "OPENAI_REASONING_EFFORT", "FEATURE_KEY", "FEATURE_URL")
+ENV = ("OPENAI_API_KEY", "OPENAI_MODEL", "PRIMARY_MODEL", "OPENAI_REASONING_EFFORT")
 
 
 @pytest.fixture(autouse=True)
@@ -41,16 +40,6 @@ def stub(monkeypatch, *responses):
     return sent
 
 
-def test_openai_wins_when_both_keys_are_set_and_groq_still_works_alone(monkeypatch):
-    monkeypatch.setenv("GROQ_API_KEY", "gsk_x")
-    assert llm.llm_config().provider == "groq"
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
-    config = llm.llm_config()
-    assert (config.provider, config.base_url, config.api_key) == ("openai", llm.OPENAI_BASE_URL, "sk-x")
-    monkeypatch.setenv("LLM_PROVIDER", "groq")
-    assert llm.llm_config().api_key == "gsk_x"
-
-
 def test_blank_or_missing_key_is_not_ready(monkeypatch):
     assert not llm.llm_ready()
     monkeypatch.setenv("OPENAI_API_KEY", "  ")
@@ -59,33 +48,23 @@ def test_blank_or_missing_key_is_not_ready(monkeypatch):
         llm.chat_completion_sync([])
 
 
-@pytest.mark.parametrize("stale", ["openai/gpt-oss-20b", "gpt-oss-120b", "groq/openai/gpt-oss-20b", "llama-3.3-70b-versatile"])
-def test_leftover_groq_model_names_are_ignored_on_openai(monkeypatch, stale):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
-    monkeypatch.setenv("PRIMARY_MODEL", stale)
+@pytest.mark.parametrize("other", ["some-other-model", "vendor/gpt-6-sol", "gpt-other"])
+def test_only_openai_models_are_accepted(monkeypatch, other):
+    monkeypatch.setenv("PRIMARY_MODEL", other)
     assert llm.llm_config("PRIMARY_MODEL").model == llm.DEFAULT_OPENAI_MODEL
     monkeypatch.setenv("OPENAI_MODEL", "gpt-6-sol")
     assert llm.llm_config("PRIMARY_MODEL").model == "gpt-6-sol"
-
-
-def test_keys_never_cross_providers_or_reach_a_custom_host(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
-    monkeypatch.setenv("FEATURE_KEY", "gsk_leftover")
-    assert llm.llm_config(key_env="FEATURE_KEY").api_key == "sk-x"
-    monkeypatch.delenv("FEATURE_KEY")
-    monkeypatch.setenv("FEATURE_URL", "https://other.example/v1")
-    assert llm.llm_config(key_env="FEATURE_KEY", base_env="FEATURE_URL").api_key == ""
+    monkeypatch.setenv("PRIMARY_MODEL", "gpt-4.1-mini")
+    assert llm.llm_config("PRIMARY_MODEL").model == "gpt-4.1-mini"
 
 
 def test_payload_matches_each_model_family():
-    make = lambda provider, model: llm.build_payload(llm.LLMConfig(provider, "k", "u", model), [], 100, 0.3)
-    reasoning = make("openai", "gpt-6.1-terra")
+    make = lambda model: llm.build_payload(llm.LLMConfig("k", model), [], 100, 0.3)
+    reasoning = make("gpt-6.1-terra")
     assert reasoning["max_completion_tokens"] == 100 and reasoning["reasoning_effort"] == "none"
     assert "temperature" not in reasoning and "max_tokens" not in reasoning
-    chat = make("openai", "gpt-4.1-mini")
+    chat = make("gpt-4.1-mini")
     assert chat["temperature"] == 0.3 and "reasoning_effort" not in chat
-    groq = make("groq", "openai/gpt-oss-20b")
-    assert groq["max_tokens"] == 100 and "max_completion_tokens" not in groq
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -121,3 +100,19 @@ def test_rate_limit_is_worth_waiting_for_but_an_empty_balance_is_not():
     assert llm.LLMError("OpenAI rate limit reached. Try again in a moment.", 429).rate_limited
     assert not llm.LLMError("OpenAI account has no remaining credit.", 429).rate_limited
     assert not llm.LLMError("OpenAI request failed (HTTP 500).", 500).rate_limited
+
+
+def test_an_empty_topic_answer_is_tried_once_more(monkeypatch):
+    from streamgraph2.llm import event_llm
+
+    answers = [llm.LLMEmptyAnswer("empty"), "text"]
+
+    async def fake(*_args, **_kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(event_llm, "chat_completion", fake)
+    assert asyncio.run(event_llm._call_llm([])) == "text"
+    assert answers == []

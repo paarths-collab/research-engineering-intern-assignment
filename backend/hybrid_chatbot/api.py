@@ -62,9 +62,8 @@ def query(payload: QueryRequest):
 
     if payload.debug:
         result["debug"] = {
-            "llm_provider": llm_client.config.provider,
+            "llm_provider": "openai",
             "llm_model": llm_client.model,
-            "llm_base_url": llm_client.base_url,
             "web_search_enabled": payload.web_search,
         }
     else:
