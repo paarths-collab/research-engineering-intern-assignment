@@ -59,6 +59,13 @@ CSV_TABLES: dict[str, str] = {
     "clean_posts.csv": "clean_posts",
     "clean_with_clusters_v2.csv": "clean_with_clusters_v2",
     "subreddit_intelligence_summary.csv": "subreddit_intelligence_summary",
+    "amplification_event_table.csv": "amplification_event_table",
+    "author_amplification_summary.csv": "author_amplification_summary",
+    "bridge_authors_v2.csv": "bridge_authors_v2",
+    "clean_top_distinctive_domains.csv": "clean_top_distinctive_domains",
+    "ideological_distance_matrix.csv": "ideological_distance_matrix",
+    "narrative_spread_chain_table.csv": "narrative_spread_chain_table",
+    "user_intelligence_summary.csv": "user_intelligence_summary",
 }
 
 # Serverless platforms expose a read-only (or ephemeral) filesystem; the prebuilt

@@ -35,10 +35,13 @@ Online discussions today are not purely organic — they are shaped by narrative
 - Every output is labelled `simulated`. Reactions and debate rounds are LLM-written, with labelled template fallbacks (rounds also use the template above 24 turns). This is not observed community data and not a validated forecast of real audiences.
 
 ### 🤖 Interactive Intelligence Console
-- **Dataset-grounded chat** (`/api/chatbot/query`): lexical token-overlap retrieval over text snippets generated from CSV rows, keyword-template SQL over a DuckDB snapshot of 12 CSVs, and deterministic answers for some ranking questions.
-- **Optional LLM synthesis**: one LLM call writes the answer; if it is unavailable, a labelled template answer is returned instead.
-- **Optional web context**: when `web_search` is set, DuckDuckGo results and extracted article text are added as evidence.
-- **Provenance**: each answer reports `answer_mode`, `llm_used`, `dataset`, `evidence`, `retrieval`, and `sql.status`. No embeddings or vector store are used on this path.
+- **Chat agent** (`/api/chatbot/query`): the model chooses its tools, reads the results, and continues until it can answer. It knows the meaning, columns and date range of all 19 dataset tables.
+- **Dataset tool**: read-only DuckDB `SELECT` queries over those tables, parsed and checked before they run, with a row cap and a time limit. A second tool reads the events of the Globe page.
+- **Models**: two free OpenRouter models, then four models of Google's free tier, then OpenAI, for each provider whose key is set. The next one is used when one is busy or fails. `OPENROUTER_MODEL` and `GEMINI_MODEL` take other models, separated by commas. Google may use free-tier questions to improve its products, and its terms allow only the paid tier for apps offered to users in the EEA, Switzerland and the UK.
+- **Web search**: Tavily when `TAVILY_API_KEY` is set (1,000 free searches a month), and DuckDuckGo, which needs no key, without it or when Tavily fails. An OpenAI model without a Tavily key uses OpenAI's own paid search. Switched on or off with `web_search`. Answers list their web sources.
+- **Follow-ups**: earlier turns are sent in `history`.
+- **Provenance**: each answer reports `steps` (with the SQL that ran), `sources`, `evidence`, `dataset` and `answer_mode`.
+- **Without an AI provider**: a keyword pipeline (lexical retrieval, SQL templates, DuckDuckGo) answers the questions it can, and says so for the rest.
 
 ---
 
@@ -70,8 +73,8 @@ Online discussions today are not purely organic — they are shaped by narrative
 └──────┬───────┘ └──────┬───────┘ └──────┬───────┘
        ▼                ▼                ▼
 ┌────────────────────────────────────────────────┐
-│          Chatbot + LLM Layer (lexical)         │
-│        (SQL templates + optional LLM)          │
+│                Chat Agent Layer                │
+│      (SQL tool, globe events, web search)      │
 └───────────────────────┬────────────────────────┘
                         ▼
             ┌──────────────────────┐

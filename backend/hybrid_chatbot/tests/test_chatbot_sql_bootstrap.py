@@ -152,7 +152,7 @@ def test_missing_csv_gives_degraded_status(csv_dir_without, tmp_path):
     assert status.state == "degraded"
     assert status.missing_tables == ["echo_chamber_scores"]
     assert "echo_chamber_scores" not in status.available_tables
-    assert len(status.available_tables) == 11
+    assert len(status.available_tables) == len(CSV_TABLES) - 1
     assert store.missing_for(["echo_chamber_scores", "clean_posts"]) == ["echo_chamber_scores"]
     store.close()
 
@@ -163,7 +163,7 @@ def test_no_csvs_and_no_db_is_unavailable(tmp_path):
     store = SQLStore(db_path=tmp_path / "u.duckdb", data_dir=empty)
     status = store.initialize()
     assert status.state == "unavailable"
-    assert status.available_tables == [] and len(status.missing_tables) == 12
+    assert status.available_tables == [] and len(status.missing_tables) == len(CSV_TABLES)
     assert status.error
     assert not (tmp_path / "u.duckdb").exists()
     with pytest.raises(sql_engine.SQLUnavailableError):
@@ -203,7 +203,7 @@ def test_build_db_cli_reports_row_counts(tmp_path, capsys):
     assert build_db.main(["--db", str(db_path), "--data-dir", str(REPO_DATA_DIR), "--force"]) == 0
     capsys.readouterr()
     conn = duckdb.connect(str(db_path), read_only=True)
-    assert len(sql_engine._list_tables(conn)) == 12
+    assert len(sql_engine._list_tables(conn)) == len(CSV_TABLES)
     conn.close()
 
 

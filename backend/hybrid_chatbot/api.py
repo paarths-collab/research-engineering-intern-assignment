@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from api_security import APISecurityMiddleware
+from llm_models import LLMError, agent_configs
 
+from .agent import ChatAgent
 from .pipeline import ChatPipeline
 from .llm_client import LLMClient
 
@@ -23,11 +26,18 @@ llm_client = LLMClient()
 
 pipeline = ChatPipeline(llm_client)
 
+AI_UNAVAILABLE = "The AI agent is not available right now, and this question needs it. Please try again later."
+
+
+class Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(..., min_length=1, max_length=8000)
+
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=8000)
-    debug: bool = False
     web_search: bool = False
+    history: list[Turn] = Field(default_factory=list, max_length=20)
 
 
 @asynccontextmanager
@@ -45,7 +55,7 @@ def health():
     sql = sql_health()
     return {
         "status": _overall_status(sql),
-        "llm_ready": bool(llm_client.api_key),
+        "llm_ready": bool(agent_configs()),
         "web_search_ready": bool(pipeline.web.enabled),
         "sql": sql,
         "dataset_date_range": sql.get("date_range"),
@@ -55,24 +65,20 @@ def health():
 @app.post("/query")
 def query(payload: QueryRequest):
     try:
+        return ChatAgent(pipeline.sql_store).run(
+            payload.query, [turn.model_dump() for turn in payload.history], payload.web_search)
+    except LLMError as exc:
+        logger.warning("Agent unavailable, using the pipeline: %s", exc)
+    try:
         result = pipeline.run(payload.query, web_search=payload.web_search)
     except Exception as exc:
         logger.exception("Chatbot pipeline failed: %s", exc)
         raise HTTPException(status_code=500, detail="Chatbot request failed")
 
-    if payload.debug:
-        result["debug"] = {
-            "llm_provider": "openai",
-            "llm_model": llm_client.model,
-            "web_search_enabled": payload.web_search,
-        }
-    else:
-        # Raw internals are debug-only; provenance (dataset, evidence, answer_mode,
-        # llm_used, retrieval) and `sql` are always returned.
-        result.pop("route", None)
-        result.pop("timing", None)
-        result.pop("dataset_chunks", None)
-        result.pop("web_articles", None)
+    if result["answer_mode"] == "out_of_dataset":
+        result["answer"] = AI_UNAVAILABLE
+    for internal in ("route", "timing", "dataset_chunks", "web_articles"):
+        result.pop(internal)
     return result
 
 

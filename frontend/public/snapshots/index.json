@@ -1,6 +1,7 @@
 {
  "captured_at": "2026-12-24T16:45:55.446Z",
  "files": {
+  "GET /api/chatbot/health": "9ef1d33cc9eed47e.json",
   "GET /api/echo-scores": "5e7f132c5295352e.json",
   "GET /api/globe/events/07311e1a-be45-4777-ae02-1ff1a6c39fd0": "749fe175d8a890ca.json",
   "GET /api/globe/events/1513080e-fdeb-4672-b2f9-3d16c8bf7f69": "9b52ff37e12cebca.json",
@@ -85,10 +86,7 @@
   "GET /api/treemap/politics": "6bb6dfd41e5bab08.json",
   "GET /api/treemap/socialism": "287c683e69320cff.json",
   "GET /api/treemap/worldpolitics": "6e3d88bf4c6b0b7f.json",
-  "POST /api/chatbot/query {\"debug\":false,\"query\":\"What are the top domains by frequency across subreddit_domain_flow_v2?\",\"web_search\":false}": "17169afbe32396b5.json",
-  "POST /api/chatbot/query {\"debug\":false,\"query\":\"Which narratives show the strongest spread_strength in narrative_intelligence_summary?\",\"web_search\":false}": "c431154ef52233e9.json",
-  "POST /api/chatbot/query {\"debug\":false,\"query\":\"Which subreddit has the highest echo-chamber lift in the dataset?\",\"web_search\":false}": "a31a9bdbc809d9df.json",
-  "POST /api/chatbot/query {\"debug\":false,\"query\":\"Why might volume peaks in daily_volume_v2 align with narrative surges? (use web search)\",\"web_search\":false}": "061a1871219b2353.json",
+  "POST /api/chatbot/query {\"history\":[],\"query\":\"Which subreddit has the highest echo-chamber lift in the dataset?\",\"web_search\":true}": "c59f8865f199fbeb.json",
   "POST /api/globe/events/07311e1a-be45-4777-ae02-1ff1a6c39fd0/analyze?refresh_cache=true": "e65acaea7490d8a0.json",
   "POST /api/globe/events/1513080e-fdeb-4672-b2f9-3d16c8bf7f69/analyze?refresh_cache=true": "3d326bbc1339af21.json",
   "POST /api/globe/events/17e17b38-04c2-48af-afe2-7ee341460155/analyze?refresh_cache=true": "03dc34e1200ccfa7.json",

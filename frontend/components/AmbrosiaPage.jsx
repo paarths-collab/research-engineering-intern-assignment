@@ -133,7 +133,7 @@ export default function AmbrosiaPage() {
           {/* NEW ITEMS */}
           <li><Link href="/globe">Globe</Link></li>
           <li><Link href="/perspective">Perspective</Link></li>
-          <li><Link href="/chatbot">Chatbot</Link></li>
+          <li><Link href="/chatbot">AI Agent</Link></li>
         </ul>
 
         <div className={styles.navRight}>

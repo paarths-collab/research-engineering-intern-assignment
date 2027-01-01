@@ -38,6 +38,9 @@ ENV_VARS = (
 def clean_env(monkeypatch):
     for name in ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+    # backend/.env may hold real keys: without them the agent cannot ask, and pay, a provider.
+    for name in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "TAVILY_API_KEY"):
+        monkeypatch.setenv(name, "")
 
 
 class FakeLLM:
@@ -109,7 +112,7 @@ def pipeline_factory():
 
 @pytest.fixture
 def csv_dir_without(tmp_path):
-    """Copy the 12 source CSVs into tmp_path/csv, omitting the given file names."""
+    """Copy the source CSVs into tmp_path/csv, omitting the given file names."""
 
     def factory(*omit: str) -> Path:
         target = tmp_path / "csv"

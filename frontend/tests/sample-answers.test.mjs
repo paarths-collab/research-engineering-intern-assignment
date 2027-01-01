@@ -38,7 +38,7 @@ test('every AI panel has a labelled sample built from bundled data', async () =>
   const page = await readFile(new URL('../app/chatbot/page.jsx', import.meta.url), 'utf8');
   const examples = [...page.match(/const EXAMPLES = \[([\s\S]*?)\];/)[1].matchAll(/"(.*)"/g)].map((match) => match[1]);
   for (const query of examples) {
-    const body = { query, debug: false, web_search: false };
+    const body = { query, web_search: true, history: [] };
     if (index.files[snapshotKey('POST', '/api/chatbot/query', JSON.stringify(body))]) continue;
     clean((await ask('/api/chatbot/query', body)).answer);
   }

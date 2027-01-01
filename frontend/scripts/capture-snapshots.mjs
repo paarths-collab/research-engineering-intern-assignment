@@ -72,6 +72,7 @@ const [map, volume, narratives, personas, news] = await Promise.all([
   get('/api/perspective/personas'),
   get('/api/perspective/news-presets?limit=20'),
   get('/api/echo-scores'),
+  get('/api/chatbot/health'),
   get('/api/similarity'),
   get(`${network}/spread-levels`),
   get(`${network}/subreddit-reach`),
@@ -97,8 +98,8 @@ if (withAi) {
   const shift = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
   const chatbot = await readFile(new URL('../app/chatbot/page.jsx', import.meta.url), 'utf8');
   const questions = JSON.parse(`[${chatbot.match(/const EXAMPLES = \[([\s\S]*?)\];/)[1].trim().replace(/,$/, '')}]`);
-  const jobs = questions.map((query) => () => post('/api/chatbot/query', { query, debug: false, web_search: false },
-    (d) => d.llm_used || d.answer_mode === 'deterministic_sql'));
+  const jobs = questions.map((query) => () => post('/api/chatbot/query', { query, web_search: true, history: [] },
+    (d) => d.answer_mode === 'agent'));
   if (personas && news) {
     const { nodes, edges } = buildExampleBoard(sanitizePersonaPresets(personas.personas), sanitizeNewsPresets(news.news));
     jobs.push(() => post('/api/perspective/simulate', graphRequest(nodes, edges, { debateRounds: 3 }),

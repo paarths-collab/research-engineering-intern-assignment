@@ -456,6 +456,36 @@ class SQLStore:
         finally:
             cursor.close()
 
+    def select(self, sql: str, max_rows: int, timeout: float = 10.0) -> list[dict]:
+        """Run one SELECT written by the chat agent: same guard as `execute`, but with a
+        row cap and a time limit, because nobody reviewed the query."""
+        sql = sql.strip().rstrip(";")
+        cursor = self.connect().cursor()
+        timer = threading.Timer(timeout, cursor.interrupt)
+        try:
+            _assert_single_select(sql, cursor, frozenset(self.csv_tables.values()))
+            timer.start()
+            cursor.execute(f"SELECT * FROM (\n{sql}\n) LIMIT {int(max_rows)}")
+            names = [column[0] for column in cursor.description]
+            return [dict(zip(names, row)) for row in cursor.fetchall()]
+        finally:
+            timer.cancel()
+            cursor.close()
+
+    def schema(self) -> dict[str, dict]:
+        """{table: {"rows": count, "columns": ["name TYPE", ...]}} for every available table."""
+        cursor = self.connect().cursor()
+        try:
+            return {
+                table: {
+                    "rows": cursor.execute(f"SELECT COUNT(*) FROM {_ident(table)}").fetchone()[0],
+                    "columns": [f"{name} {kind}" for name, kind, *_ in cursor.execute(f"DESCRIBE {_ident(table)}").fetchall()],
+                }
+                for table in self.status.available_tables
+            }
+        finally:
+            cursor.close()
+
     def table_date_range(self, table: str, column: str) -> tuple[Optional[date], Optional[date]]:
         """(min, max) calendar date of one dated column of an available table."""
         if column not in DATE_COLUMNS.get(table, []):

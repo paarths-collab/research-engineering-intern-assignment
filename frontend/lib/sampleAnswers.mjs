@@ -144,21 +144,26 @@ async function eventReport(id, load) {
   };
 }
 
-async function chatbot({ query }, load) {
-  const reply = (answer) => ({ answer: `${NOTE}\n\n${answer}`, answer_mode: 'sample', llm_used: false });
+async function chatbot({ query, history }, load) {
+  if (history?.length) return null; // a follow-up is about the conversation, not about the example
+  const reply = (answer) => ({ answer: doc(answer), answer_mode: 'sample', llm_used: false });
   // Only the page's own example questions: a similar question may ask something else.
-  if (query === 'What are the top domains by frequency across subreddit_domain_flow_v2?') {
-    const top = domains(await load('/api/treemap/all')).slice(0, 5);
-    return top.length ? reply(`The most shared domains are ${list(top.map((item) => `${item.name} (${item.loc})`))}.`) : null;
+  if (query === 'What data do you have, and which dates does it cover?') {
+    const [health, tree, names] = await Promise.all([load('/api/chatbot/health'), load('/api/treemap/all'), load('/api/subreddits')]);
+    const { start, end } = health?.dataset_date_range || {};
+    const posts = domains(tree).reduce((sum, item) => sum + item.loc, 0);
+    return start && posts && names ? reply(`A snapshot of ${count(posts, 'Reddit post')} from ${start} to ${end}, `
+      + `from ${names.subreddits.length} communities:\n\n${bullets(names.subreddits.map((name) => `r/${name}`))}`) : null;
   }
-  if (query === 'Which narratives show the strongest spread_strength in narrative_intelligence_summary?') {
+  if (query === 'Which narratives spread the furthest, and who posted them first?') {
     const top = [...await narratives(load)].sort((a, b) => b.spread_score - a.spread_score).slice(0, 4);
-    return top.length ? reply(`The strongest spread scores belong to:\n${bullets(top.map((item) => `${item.title} (${item.spread_score})`))}`) : null;
+    return top.length ? reply(`The highest spread scores (posts × communities) belong to:\n\n${bullets(top.map((item) =>
+      `${item.title} (${item.spread_score}), first posted by u/${item.starter_author} in r/${item.starter_subreddit}`))}`) : null;
   }
-  if (query === 'Why might volume peaks in daily_volume_v2 align with narrative surges? (use web search)') {
+  if (query === 'What was the biggest spike in posts, and what was in the news then?') {
     const spikes = (await load('/api/stream/api/timeline-volume'))?.spikes || [];
     const top = [...spikes].sort((a, b) => b.post_count - a.post_count).slice(0, 3);
-    return top.length ? reply(`The largest peaks, each with its top headline:\n${bullets(top.map((item) =>
+    return top.length ? reply(`The largest peaks, each with its top headline:\n\n${bullets(top.map((item) =>
       `${item.date}, ${count(item.post_count, 'post')}: ${item.top_headline}`))}`) : null;
   }
   return null;

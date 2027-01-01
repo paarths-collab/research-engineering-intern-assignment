@@ -1,267 +1,271 @@
 "use client";
 
-import { apiFetch } from '../../lib/apiClient.mjs';
+import { useEffect, useRef, useState } from "react";
+import AiReport from "../../components/AiReport";
+import { apiFetch } from "../../lib/apiClient.mjs";
 
-import { useState } from "react";
-
-const PANEL = {
-  background: "rgba(10, 8, 6, 0.4)",
-  backdropFilter: "blur(20px)",
-  border: "1px solid rgba(255, 184, 0, 0.08)",
-  borderRadius: "0px",
-};
-
-const INNER = {
-  background: "rgba(0, 0, 0, 0.2)",
-  border: "1px solid rgba(255, 255, 255, 0.03)",
-  borderRadius: "0px",
-};
-
+// The snapshot script, the samples shown while the backend starts, and two tests read this list.
 const EXAMPLES = [
+  "What data do you have, and which dates does it cover?",
   "Which subreddit has the highest echo-chamber lift in the dataset?",
-  "What are the top domains by frequency across subreddit_domain_flow_v2?",
-  "Which narratives show the strongest spread_strength in narrative_intelligence_summary?",
-  "Why might volume peaks in daily_volume_v2 align with narrative surges? (use web search)",
+  "What was the biggest spike in posts, and what was in the news then?",
+  "Which narratives spread the furthest, and who posted them first?",
 ];
+const MOST_HISTORY = 10;
+const STEP_NAMES = { dataset: "Dataset", web: "Web", globe: "Globe" };
+const STEP_COLORS = { dataset: "#FFB800", web: "#FFD54F", globe: "#C9A227" };
 
-function MaximizeIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-    </svg>
-  );
+const readable = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const host = (url) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; } };
+
+/** Earlier turns for the agent, without the ones that failed. */
+function historyOf(turns) {
+  return turns.filter((turn) => turn.result?.answer)
+    .flatMap((turn) => [{ role: "user", text: turn.query }, { role: "assistant", text: String(turn.result.answer).slice(0, 4000) }])
+    .slice(-MOST_HISTORY);
 }
 
-function ChartPanel({ title, badge, onMaximize, children, className = "" }) {
+function Steps({ steps }) {
   return (
-    <section className={`flex flex-col min-h-0 ${className}`} style={PANEL}>
-      <div className="flex items-center gap-3 px-4 pt-4 pb-2 flex-shrink-0">
-        <div className="w-1.5 h-6 bg-[#FFB800]" style={{ boxShadow: "0 0 15px rgba(255, 184, 0, 0.3)" }} />
-        <h2 className="text-[11px] font-black uppercase tracking-[0.15em] text-white/90 font-manrope">{title}</h2>
-        {badge ? (
-          <span
-            className="ml-auto text-[9px] font-bold px-2 py-0.5 font-mono"
-            style={{
-              color: "#FFB800",
-              background: "rgba(255, 184, 0, 0.1)",
-              border: "1px solid rgba(255, 184, 0, 0.2)",
-            }}
-          >
-            {badge}
-          </span>
-        ) : null}
-        <button onClick={onMaximize} className="ml-2 p-1.5 text-white/20 hover:text-[#FFB800] transition-colors">
-          <MaximizeIcon />
-        </button>
-      </div>
-      <div className="flex-1 min-h-0 m-2 overflow-hidden border border-white/5" style={INNER}>
-        {children}
-      </div>
-    </section>
-  );
-}
-
-function MaxModal({ title, badge, onClose, children }) {
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-8 bg-black/90 backdrop-blur-xl" onClick={onClose}>
-      <div
-        className="w-full max-w-6xl h-full max-h-[92vh] flex flex-col shadow-[0_0_100px_rgba(255,184,0,0.1)]"
-        style={PANEL}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-4 px-6 py-5 border-b border-white/5">
-          <div className="w-2 h-8 bg-[#FFB800]" />
-          <span className="text-xl font-black uppercase tracking-widest text-white font-inter">{title}</span>
-          {badge ? (
-            <span className="text-[10px] font-bold px-3 py-1 bg-[#8B7500]/10 text-[#8B7500] border border-[#8B7500]/20 font-mono">
-              {badge}
+    <details className="group mt-5 border border-white/10 bg-black/20">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 font-mono text-[11px] text-white/60 transition-colors hover:text-white focus-visible:outline focus-visible:outline-1 focus-visible:outline-[#FFB800] [&::-webkit-details-marker]:hidden">
+        <span className="inline-block text-[#FFB800] transition-transform group-open:rotate-90" aria-hidden="true">›</span>
+        How I found this: {steps.length} {steps.length === 1 ? "step" : "steps"}
+      </summary>
+      <ol className="space-y-3 border-t border-white/10 px-3 py-3">
+        {steps.map((step, index) => (
+          <li key={index} className="flex gap-3 text-[13px] leading-relaxed">
+            <span className="w-16 flex-shrink-0 pt-0.5 font-mono text-[10px] uppercase tracking-wider" style={{ color: STEP_COLORS[step.kind] }}>
+              {STEP_NAMES[step.kind]}
             </span>
-          ) : null}
-          <button onClick={onClose} className="ml-auto text-3xl font-mono text-white/20 hover:text-white transition-colors">
-            x
-          </button>
-        </div>
-        <div className="flex-1 min-h-0 m-6 border border-white/5" style={INNER}>
-          {children}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function QueryPanel({ query, setQuery, loading, runQuery, debug, setDebug, webSearch, setWebSearch }) {
-  return (
-    <div className="h-full p-4 flex flex-col gap-3">
-      <textarea
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        rows={7}
-        className="w-full resize-none bg-black/30 border border-white/15 px-3 py-2 text-sm text-white focus:outline-none focus:border-[#FFB800]/70"
-      />
-
-      <div className="flex flex-wrap gap-2">
-        {EXAMPLES.map((item, idx) => (
-          <button
-            key={item}
-            onClick={() => setQuery(item)}
-            className="text-[10px] px-2 py-1 border border-white/15 text-white/65 hover:text-white hover:border-[#FFB800]/50"
-            title={item}
-          >
-            EXAMPLE {idx + 1}
-          </button>
+            <div className="min-w-0 flex-1 text-white/75">
+              {step.kind === "web" ? `Searched for “${step.text}”` : step.text}
+              {step.kind === "dataset" ? <span className="text-white/45"> · {step.row_count} {step.row_count === 1 ? "row" : "rows"}</span> : null}
+              {step.sql ? (
+                <details className="mt-1">
+                  <summary className="cursor-pointer font-mono text-[10px] text-white/45 hover:text-white/80">Show query</summary>
+                  <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words border border-white/10 bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-white/70">{step.sql}</pre>
+                </details>
+              ) : null}
+            </div>
+          </li>
         ))}
-      </div>
+      </ol>
+    </details>
+  );
+}
 
-      <label className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-white/55 font-mono">
-        <input type="checkbox" checked={debug} onChange={(e) => setDebug(e.target.checked)} />
-        Debug Mode
-      </label>
-
-      <label className="inline-flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-white/55 font-mono">
-        <input type="checkbox" checked={webSearch} onChange={(e) => setWebSearch(e.target.checked)} />
-        Web Search (DuckDuckGo + Scrape)
-      </label>
-
-      <button
-        onClick={runQuery}
-        disabled={loading}
-        className="mt-auto px-4 py-2 text-sm font-black uppercase tracking-[0.16em] border border-[#FFB800]/50 bg-[#FFB800]/10 text-[#FFB800] hover:bg-[#FFB800]/20 disabled:opacity-60"
-      >
-        {loading ? "Running..." : "Run Query"}
-      </button>
+function Sources({ sources }) {
+  return (
+    <div className="mt-5">
+      <h3 className="mb-2 font-mono text-[10px] uppercase tracking-[0.14em] text-white/50">Web sources</h3>
+      <ul className="flex flex-wrap gap-2">
+        {sources.map((source) => (
+          <li key={source.url} className="min-w-0 max-w-full">
+            <a
+              href={source.url} target="_blank" rel="noopener noreferrer" title={source.title}
+              className="flex max-w-[280px] flex-col border border-white/10 bg-black/20 px-3 py-2 transition-colors hover:border-[#FFB800]/60 focus-visible:border-[#FFB800] focus-visible:outline-none"
+            >
+              <span className="truncate text-xs text-white/80">{source.title.replace(/^https?:\/\/(www\.)?/, "")}</span>
+              <span className="truncate font-mono text-[10px] text-[#FFB800]/80">{host(source.url)}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
-function AnswerPanel({ result, error }) {
+function Working({ webSearch }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((value) => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
   return (
-    <div className="h-full p-4 overflow-auto">
-      {error ? <p className="text-sm text-red-300">{error}</p> : null}
-      {!result && !error ? <p className="text-sm text-white/50">Ask a query to get a grounded response.</p> : null}
-      {result?.answer ? <p className="text-sm leading-relaxed text-white/85 whitespace-pre-wrap">{String(result.answer || "").replace(/\*\*/g, "")}</p> : null}
+    <div role="status" className="flex items-center gap-3 text-sm text-white/60">
+      <span className="flex gap-1" aria-hidden="true">
+        {[0, 1, 2].map((dot) => (
+          <span key={dot} className="h-1.5 w-1.5 animate-pulse bg-[#FFB800] motion-reduce:animate-none" style={{ animationDelay: `${dot * 200}ms` }} />
+        ))}
+      </span>
+      <span>{webSearch ? "Checking the dataset and the web" : "Checking the dataset"}</span>
+      <span className="font-mono text-xs tabular-nums text-white/40" aria-hidden="true">{seconds}s</span>
+    </div>
+  );
+}
+
+function TurnView({ turn, onRetry }) {
+  const { query, result, error, webSearch } = turn;
+  return (
+    <article className="space-y-4">
+      <div className="flex justify-end">
+        <p className="max-w-[85%] whitespace-pre-wrap break-words border border-[#FFB800]/25 bg-[#FFB800]/10 px-4 py-3 text-[15px] leading-relaxed text-white">{query}</p>
+      </div>
+      <div className="border-l-2 border-[#FFB800]/60 pl-4 sm:pl-5">
+        {!result && !error ? <Working webSearch={webSearch} /> : null}
+        {error ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-red-300">
+            <span>{error}</span>
+            <button type="button" onClick={onRetry} className="border border-red-300/40 px-3 py-1 text-xs text-red-200 transition-colors hover:bg-red-300/10">Try again</button>
+          </div>
+        ) : null}
+        {result ? (
+          <>
+            <div className="text-[15px]"><AiReport>{result.answer}</AiReport></div>
+            {result.sources?.length ? <Sources sources={result.sources} /> : null}
+            {result.steps?.length ? <Steps steps={result.steps} /> : null}
+          </>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function Welcome({ range, onAsk }) {
+  return (
+    <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center py-8">
+      <h2 className="font-manrope text-2xl font-extrabold tracking-tight text-white sm:text-3xl">What do you want to know?</h2>
+      <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-white/60">
+        Ask about the posts, narratives, communities and authors in the dataset, or about anything in the news.
+        {range ? ` The Reddit data covers ${readable(range.start)} to ${readable(range.end)}.` : ""}
+      </p>
+      <ul className="mt-8 grid gap-3 sm:grid-cols-2">
+        {EXAMPLES.map((example) => (
+          <li key={example}>
+            <button
+              type="button" onClick={() => onAsk(example)}
+              className="h-full w-full border border-white/10 bg-white/[0.02] px-4 py-3.5 text-left text-sm leading-relaxed text-white/75 transition-colors hover:border-[#FFB800]/60 hover:bg-[#FFB800]/5 hover:text-white focus-visible:border-[#FFB800] focus-visible:outline-none"
+            >
+              {example}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
 export default function ChatbotPage() {
-  const [query, setQuery] = useState(EXAMPLES[0]);
-  const [loading, setLoading] = useState(false);
-  const [debug, setDebug] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState(null);
-  const [maximized, setMaximized] = useState(null);
-  const [webSearch, setWebSearch] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [turns, setTurns] = useState([]);
+  const [webSearch, setWebSearch] = useState(true);
+  const [range, setRange] = useState(null);
+  const request = useRef(null);
+  const input = useRef(null);
+  const latest = useRef(null);
+  const loading = turns.some((turn) => !turn.result && !turn.error);
 
-  const PANELS = {
-    query: { title: "Query Console", badge: webSearch ? "DATASET + WEB" : "DATASET_CHAT" },
-    answer: { title: "Answer", badge: null },
-  };
+  useEffect(() => {
+    const controller = new AbortController();
+    apiFetch("/api/chatbot/health", { signal: controller.signal })
+      .then((response) => response.json())
+      .then(({ dataset_date_range: found }) => { if (found?.start && found?.end) setRange(found); })
+      .catch(() => {}); // only a label: the page works without it
+    return () => { controller.abort(); request.current?.abort(); };
+  }, []);
 
-  async function runQuery() {
-    if (!query.trim()) return;
-    setLoading(true);
-    setError("");
+  // Keep the newest question at the top, so that a long answer is read from its start.
+  useEffect(() => {
+    latest.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }, [turns.length]);
+
+  async function ask(text, earlier = turns) {
+    const query = text.trim();
+    if (!query || loading) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const turn = { id: Date.now(), query, webSearch };
+    const finish = (update) => setTurns((all) => all.map((item) => (item.id === turn.id ? { ...item, ...update } : item)));
+    setTurns([...earlier, turn]);
+    setDraft("");
     try {
-      const res = await apiFetch("/api/chatbot/query", {
+      const response = await apiFetch("/api/chatbot/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, debug, web_search: webSearch }),
+        body: JSON.stringify({ query, web_search: webSearch, history: historyOf(earlier) }),
+        signal: controller.signal,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.detail || `Request failed (${res.status})`);
-      setResult(data);
-    } catch (err) {
-      setError(err.message || "Request failed");
-    } finally {
-      setLoading(false);
+      finish({ result: await response.json() });
+    } catch (error) {
+      finish({ error: controller.signal.aborted ? "Stopped." : error.message || "The request failed." });
     }
   }
 
+  function startOver() {
+    request.current?.abort();
+    setTurns([]);
+    setDraft("");
+    input.current?.focus();
+  }
+
   return (
-    <div className="h-screen max-h-screen overflow-hidden flex flex-col bg-[#0a0806] font-inter text-[#e6eaf0]">
-      <header className="flex-shrink-0 px-8 py-5 flex items-center justify-between border-b border-white/5 bg-black/30">
-        <div className="flex items-center gap-6">
-          <div className="relative">
-            <div className="absolute -inset-2 bg-gradient-to-r from-[#FFB800] to-[#8B7500] opacity-20 blur-lg animate-pulse" />
-            <div className="relative h-10 w-1 bg-white" />
-          </div>
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <span className="text-[10px] uppercase font-bold tracking-[0.4em] text-[#8B7500] font-mono">
-                System.Narrative.Chatbot
-              </span>
-              <div className="h-px w-12 bg-white/10" />
-              <div className="flex items-center gap-2">
-                <span className="w-1.5 h-1.5 bg-[#FFB800] animate-ping rounded-full" />
-                <span className="text-[10px] uppercase font-bold text-white/40 font-mono">Inference Loop Active</span>
-              </div>
-            </div>
-            <h1 className="text-3xl font-black uppercase tracking-tighter leading-none text-white">
-              Chatbot Intelligence Console
-            </h1>
-          </div>
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#0a0806] font-inter text-[#e6eaf0]">
+      <header className="flex flex-shrink-0 items-center gap-4 border-b border-white/5 bg-black/30 py-4 pl-[4.5rem] pr-4 sm:pr-8">
+        <div className="min-w-0">
+          <h1 className="truncate text-xl font-black uppercase leading-tight tracking-tight text-white sm:text-2xl">Narrative Agent</h1>
+          <p className="truncate font-mono text-[11px] text-white/50">
+            {range ? <><span className="hidden sm:inline">Reddit data: </span>{readable(range.start)} to {readable(range.end)}</> : "Reddit data and the web"}
+          </p>
         </div>
+        {turns.length ? (
+          <button
+            type="button" onClick={startOver}
+            className="ml-auto flex-shrink-0 border border-white/15 px-3 py-2 text-xs font-semibold text-white/70 transition-colors hover:border-[#FFB800]/60 hover:text-white focus-visible:border-[#FFB800] focus-visible:outline-none"
+          >
+            New chat
+          </button>
+        ) : null}
       </header>
 
-      <main className="flex-1 min-h-0 flex flex-col p-4">
-        <div className="flex gap-2 mb-4 overflow-x-auto pb-2 shrink-0 scrollbar-hide">
-          {EXAMPLES.map((item, idx) => (
-            <button
-              key={item}
-              onClick={() => setQuery(item)}
-              className={`px-4 py-1.5 font-mono text-xs uppercase tracking-widest border transition-all flex-shrink-0 ${
-                query === item
-                  ? "bg-[#FFB800] text-black border-[#FFB800] font-bold"
-                  : "bg-transparent text-white/40 border-white/10 hover:border-white/30 hover:text-white"
-              }`}
-              title={item}
-            >
-              Q{idx + 1}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 min-h-0 grid grid-cols-12 gap-4">
-          <div className="col-span-12 lg:col-span-4 flex flex-col gap-4 min-h-0">
-            <ChartPanel {...PANELS.query} className="flex-1 min-h-0" onMaximize={() => setMaximized("query")}>
-              <QueryPanel
-                query={query}
-                setQuery={setQuery}
-                loading={loading}
-                runQuery={runQuery}
-                debug={debug}
-                setDebug={setDebug}
-                webSearch={webSearch}
-                setWebSearch={setWebSearch}
-              />
-            </ChartPanel>
+      <main className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-8">
+        {turns.length ? (
+          <div className="mx-auto max-w-3xl space-y-10 py-8">
+            {turns.map((turn, index) => (
+              <div key={turn.id} ref={index === turns.length - 1 ? latest : null} className={`scroll-mt-8 ${index > 0 && index === turns.length - 1 ? "min-h-[calc(100dvh-19rem)]" : ""}`}>
+                <TurnView turn={turn} onRetry={() => ask(turn.query, turns.slice(0, index))} />
+              </div>
+            ))}
           </div>
-
-          <div className="col-span-12 lg:col-span-8 flex flex-col gap-4 min-h-0">
-            <ChartPanel {...PANELS.answer} className="flex-1 min-h-0" onMaximize={() => setMaximized("answer")}>
-              <AnswerPanel result={result} error={error} />
-            </ChartPanel>
-          </div>
-        </div>
+        ) : <Welcome range={range} onAsk={ask} />}
       </main>
 
-      {maximized ? (
-        <MaxModal {...PANELS[maximized]} onClose={() => setMaximized(null)}>
-          {maximized === "query" ? (
-            <QueryPanel
-              query={query}
-              setQuery={setQuery}
-              loading={loading}
-              runQuery={runQuery}
-              debug={debug}
-              setDebug={setDebug}
-              webSearch={webSearch}
-              setWebSearch={setWebSearch}
-            />
-          ) : null}
-          {maximized === "answer" ? <AnswerPanel result={result} error={error} /> : null}
-        </MaxModal>
-      ) : null}
+      <form
+        onSubmit={(event) => { event.preventDefault(); ask(draft); }}
+        className="flex-shrink-0 border-t border-white/5 bg-black/30 px-4 pb-4 pt-3 sm:px-8"
+      >
+        <div className="mx-auto max-w-3xl border border-white/15 bg-black/40 transition-colors focus-within:border-[#FFB800]/70">
+          <textarea
+            ref={input}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); ask(draft); }
+            }}
+            rows={2}
+            maxLength={4000}
+            aria-label="Your question"
+            placeholder={turns.length ? "Ask a follow-up" : "Ask about the data or the news"}
+            className="block w-full resize-none bg-transparent px-4 pt-3 text-[15px] leading-relaxed text-white placeholder:text-white/35 focus:outline-none"
+          />
+          <div className="flex items-center justify-between gap-3 px-3 pb-3 pt-1">
+            <label className="group flex cursor-pointer select-none items-center gap-2.5 py-1.5 text-xs font-medium text-white/65 hover:text-white">
+              <input type="checkbox" role="switch" checked={webSearch} onChange={(event) => setWebSearch(event.target.checked)} className="peer sr-only" />
+              <span aria-hidden="true" className="relative h-[18px] w-8 border border-white/25 bg-white/5 transition-colors after:absolute after:left-[2px] after:top-[2px] after:h-3 after:w-3 after:bg-white/50 after:transition-transform after:content-[''] peer-checked:border-[#FFB800] peer-checked:bg-[#FFB800]/20 peer-checked:after:translate-x-[14px] peer-checked:after:bg-[#FFB800] peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#FFB800]" />
+              Web search
+            </label>
+            {loading ? (
+              <button type="button" onClick={() => request.current?.abort()} className="min-w-[72px] border border-white/25 px-4 py-2 text-sm font-bold text-white/80 transition-colors hover:border-white/60 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB800]">
+                Stop
+              </button>
+            ) : (
+              <button type="submit" disabled={!draft.trim()} className="min-w-[72px] bg-[#FFB800] px-4 py-2 text-sm font-bold text-black transition-colors hover:bg-[#FFD54F] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFB800] disabled:bg-white/10 disabled:text-white/35">
+                Ask
+              </button>
+            )}
+          </div>
+        </div>
+      </form>
     </div>
   );
 }

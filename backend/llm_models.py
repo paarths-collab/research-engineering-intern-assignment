@@ -1,12 +1,16 @@
 """
 llm_models.py
 -------------
-One place that decides which OpenAI model every AI feature uses, and one HTTP
-call shared by all of them.
+One place that decides which model every AI feature uses, and the HTTP calls
+shared by all of them.
 
 Settings
-  OPENAI_API_KEY   the only key
-  OPENAI_MODEL     default model for every feature
+  OPENAI_API_KEY      key for every feature
+  OPENAI_MODEL        default model for every feature
+  OPENROUTER_API_KEY  optional; the chat agent asks OpenRouter first when it is set
+  OPENROUTER_MODEL    the chat agent's models there, separated by commas, in the order to try them
+  GEMINI_API_KEY      optional; the chat agent asks Google's free tier when OpenRouter fails
+  GEMINI_MODEL        the chat agent's models there, separated by commas
   Feature-specific variables (LLM_MODEL, PRIMARY_MODEL, ...) can pick another
   OpenAI model. A value that is not an OpenAI model is ignored.
 
@@ -28,6 +32,15 @@ logger = logging.getLogger("narrativesignal.llm_models")
 
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_OPENAI_MODEL = "gpt-6.1-terra"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# Free models that were tested with the agent's tools. Free models can be busy, so there are two.
+DEFAULT_OPENROUTER_MODELS = "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+# All are free and answered with the agent's tools. Limits reported in late 2026 (Google shows the current ones only
+# in AI Studio): each Flash-Lite 500 requests a day; Hydrogen 20; Gemma 14,400, but only about 16,000 tokens a minute,
+# which is one or two questions. 3.1 Flash-Lite can shut down from 2027-05-07. Left out: gemma-4-31b-it and
+# gemini-3.8-flash, which were overloaded or timed out on every try.
+DEFAULT_GEMINI_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemma-4-26b-a4b-it"
 
 MISSING_KEY_MESSAGE = "OPENAI_API_KEY is not configured on the server."
 
@@ -72,6 +85,7 @@ def openai_model(*env_vars: str) -> str:
 class LLMConfig:
     api_key: str
     model: str
+    provider: str = "OpenAI"
 
 
 def llm_config(*model_env: str) -> LLMConfig:
@@ -83,8 +97,20 @@ def llm_ready() -> bool:
     return bool(llm_config().api_key)
 
 
+def agent_configs() -> list[LLMConfig]:
+    """Every model that the chat agent can use, in the order to try them."""
+    configs = []
+    for provider, name, default in (("OpenRouter", "OPENROUTER", DEFAULT_OPENROUTER_MODELS), ("Gemini", "GEMINI", DEFAULT_GEMINI_MODELS)):
+        if key := _env(f"{name}_API_KEY"):
+            models = (_env(f"{name}_MODEL") or default).split(",")
+            configs += [LLMConfig(key, model.strip(), provider) for model in models if model.strip()]
+    if key := _env("OPENAI_API_KEY"):
+        configs.append(LLMConfig(key, openai_model("HYBRID_LLM_MODEL")))
+    return configs
+
+
 def _is_reasoning_model(model: str) -> bool:
-    return bool(re.match(r"(gpt-(?:[5-9]|\d{2})|o\d)", model))
+    return bool(re.match(r"(gpt-(?:[5-9]|\d{2})|o\d)", model.removeprefix("openai/")))
 
 
 def build_payload(
@@ -152,17 +178,17 @@ def _error_from(response: httpx.Response, config: LLMConfig) -> LLMError:
     except (ValueError, AttributeError):
         pass
     if status == 401:
-        message = "OpenAI rejected the API key."
-    elif status == 429 and code == "insufficient_quota":
-        message = "OpenAI account has no remaining credit."
+        message = f"{config.provider} rejected the API key."
+    elif status == 402 or (status == 429 and code in ("insufficient_quota", "credit_balance_exhausted")):
+        message = f"{config.provider} account has no remaining credit."
     elif status == 429:
-        message = "OpenAI rate limit reached. Try again in a moment."
+        message = f"{config.provider} rate limit reached. Try again in a moment."
     elif status == 404:
-        message = f"OpenAI model {config.model!r} is not available to this API key."
+        message = f"{config.provider} model {config.model!r} is not available to this API key."
     else:
-        message = f"OpenAI request failed (HTTP {status}{f', {code}' if code else ''})."
-    logger.error("LLM call failed: model=%s status=%s code=%s",
-                 config.model, status, code)
+        message = f"{config.provider} request failed (HTTP {status}{f', {code}' if code else ''})."
+    logger.error("LLM call failed: provider=%s model=%s status=%s code=%s",
+                 config.provider, config.model, status, code)
     return LLMError(message, status)
 
 
@@ -245,3 +271,75 @@ def chat_completion_sync(
     if response.status_code != 200:
         raise _error_from(response, config)
     return _text_from(response)
+
+
+def respond(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict], timeout: float) -> list[dict]:
+    """One step of an agent through the Responses API, which OpenAI and OpenRouter share.
+
+    Returns the output items: text, calls of our own tools, and web searches the provider ran itself.
+    """
+    if config.provider == "Gemini":
+        return _respond_gemini(config, instructions, items, tools, timeout)
+    payload: dict = {"model": config.model, "instructions": instructions, "input": items,
+                     "max_output_tokens": 6000, "store": False}
+    if tools:
+        payload["tools"] = tools
+    include = []
+    if {"type": "web_search"} in tools:
+        include.append("web_search_call.action.sources")  # OpenRouter sends the sources unasked
+    if _is_reasoning_model(config.model):
+        payload["reasoning"] = {"effort": _env("OPENAI_REASONING_EFFORT") or "low"}
+        include.append("reasoning.encrypted_content")  # nothing is stored, so the next step sends it back
+    if include:
+        payload["include"] = include
+    base_url = OPENROUTER_BASE_URL if config.provider == "OpenRouter" else OPENAI_BASE_URL
+    response = _post(config, f"{base_url}/responses", payload, timeout)
+    try:
+        body = response.json()
+        if body.get("error") or body.get("status") == "failed":
+            raise LLMError(f"{config.provider} could not finish the answer.")
+        return body["output"]
+    except (ValueError, KeyError, AttributeError) as exc:
+        raise LLMError(f"{config.provider} returned an unexpected response.") from exc
+
+
+def _post(config: LLMConfig, url: str, payload: dict, timeout: float) -> httpx.Response:
+    consume_provider_call()
+    try:
+        response = httpx.post(url, json=payload, timeout=timeout, headers={"Authorization": f"Bearer {config.api_key}"})
+    except httpx.HTTPError as exc:
+        raise LLMError(f"Could not reach {config.provider} ({type(exc).__name__}).") from exc
+    if response.status_code != 200:
+        raise _error_from(response, config)
+    return response
+
+
+def _respond_gemini(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict], timeout: float) -> list[dict]:
+    """The same step for Gemini, which has no Responses API: translated to and from chat completions."""
+    messages: list[dict] = [{"role": "system", "content": instructions}]
+    for item in items:
+        if "role" in item:
+            messages.append({"role": item["role"], "content": item["content"]})
+        elif item["type"] == "function_call_output":
+            messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": item["output"]})
+        elif "gemini_message" in item:
+            messages.append(item["gemini_message"])
+    payload: dict = {"model": config.model, "messages": messages, "max_tokens": 8000}
+    if tools:
+        payload["tools"] = [{"type": "function", "function": {
+            "name": tool["name"], "description": tool["description"],
+            "parameters": {key: value for key, value in tool["parameters"].items() if key != "additionalProperties"},
+        }} for tool in tools]
+    response = _post(config, f"{GEMINI_BASE_URL}/chat/completions", payload, timeout)
+    try:
+        message = response.json()["choices"][0]["message"]
+        calls = [{"type": "function_call", "call_id": call["id"], "name": call["function"]["name"],
+                  "arguments": call["function"]["arguments"]} for call in message.get("tool_calls") or []]
+        if calls:
+            # Gemini refuses the next step unless its message comes back unchanged, with its thought signatures.
+            calls[0]["gemini_message"] = message
+            return calls
+        text = re.sub(r"<thought>.*?(</thought>|$)", "", message.get("content") or "", flags=re.DOTALL)  # Gemma sends its thinking too
+        return [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise LLMError("Gemini returned an unexpected response.") from exc

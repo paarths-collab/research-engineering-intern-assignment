@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from conftest import FakeLLM, make_pipeline
 from hybrid_chatbot import api
+from hybrid_chatbot.config import CSV_TABLES
 
 
 @pytest.fixture(autouse=True)
@@ -30,9 +31,9 @@ def client(built_db, monkeypatch):
     pipeline.sql_store.close()
 
 
-def test_query_without_debug_keeps_provenance(client):
+def test_without_an_ai_the_pipeline_answers_with_provenance(client):
     http, llm, _ = client
-    resp = http.post("/query", json={"query": ECHO_QUESTION, "debug": False})
+    resp = http.post("/query", json={"query": ECHO_QUESTION})
     assert resp.status_code == 200
     body = resp.json()
 
@@ -52,12 +53,10 @@ def test_query_without_debug_keeps_provenance(client):
     assert llm.calls == []
 
 
-def test_query_with_debug_adds_internals(client):
+def test_without_an_ai_an_open_question_says_that_the_ai_is_missing(client):
     http, _, _ = client
-    body = http.post("/query", json={"query": ECHO_QUESTION, "debug": True}).json()
-    assert body["route"] == "chat_sql_direct"
-    assert "timing" in body and "dataset_chunks" in body and "debug" in body
-    assert body["dataset_chunks"][0]["row_key"]
+    body = http.post("/query", json={"query": "Who won the football world cup in 2022, and where was it played?"}).json()
+    assert body["answer"] == api.AI_UNAVAILABLE and "Enable Web Search" not in body["answer"]
 
 
 def test_unavailable_state_is_json_serialisable(csv_dir_without, tmp_path, monkeypatch):
@@ -78,7 +77,7 @@ def test_health_reports_sql_status_and_date_range(client):
     body = http.get("/health").json()
     assert body["status"] == "ok"
     assert body["sql"]["state"] == "ready"
-    assert len(body["sql"]["available_tables"]) == 12
+    assert len(body["sql"]["available_tables"]) == len(CSV_TABLES)
     assert body["sql"]["missing_tables"] == []
     assert body["dataset_date_range"] == {"start": "2024-07-23", "end": "2025-02-18"}
     assert "llm_ready" in body and "web_search_ready" in body
@@ -129,21 +128,6 @@ def test_health_status_is_unavailable_when_no_table_can_be_served(tmp_path, monk
     for key in ("llm_ready", "web_search_ready", "sql", "dataset_date_range"):
         assert key in body
     pipeline.sql_store.close()
-
-
-def test_every_example_question_on_the_chatbot_page_is_answerable(client):
-    """The page offers these as buttons, so none may be refused as outside the dataset."""
-    import json
-    import re
-    from pathlib import Path
-
-    page = (Path(__file__).resolve().parents[3] / "frontend/app/chatbot/page.jsx").read_text(encoding="utf-8")
-    examples = json.loads("[" + re.search(r"const EXAMPLES = \[(.*?)\];", page, re.S).group(1).strip().rstrip(",") + "]")
-    http, _, _ = client
-    for question in examples:
-        body = http.post("/query", json={"query": question}).json()
-        assert body["answer_mode"] in {"deterministic_sql", "llm_synthesis"}, question
-        assert body["sql"]["status"] == "ok" and body["sql"]["rows"], question
 
 
 def test_spread_strength_is_ranked_highest_first(client):

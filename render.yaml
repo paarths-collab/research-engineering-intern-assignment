@@ -39,6 +39,11 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-6.1-terra
+      # Optional: the chat agent asks OpenRouter first, then Gemini, then OpenAI, for each key that is set.
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       - key: DATABASE_URL
         sync: false
       - key: REDDIT_CLIENT_ID
