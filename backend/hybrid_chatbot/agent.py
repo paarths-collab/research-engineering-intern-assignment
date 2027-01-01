@@ -17,11 +17,12 @@ import json
 import logging
 import re
 import time
+from collections.abc import Generator, Iterator
 from datetime import datetime, timezone
 
 import duckdb
 
-from llm_models import MISSING_KEY_MESSAGE, LLMConfig, LLMEmptyAnswer, LLMError, agent_configs, respond
+from llm_models import MISSING_KEY_MESSAGE, LLMConfig, LLMEmptyAnswer, LLMError, agent_configs, respond, respond_stream
 
 from .config import resolve_data_dir
 from .pipeline import _clean_row
@@ -36,6 +37,8 @@ MODEL_SECONDS = 40  # for one reply, so that a model that hangs leaves time for 
 MAX_ROWS = 60
 MAX_CELL = 400
 MAX_CONSULTED = 6
+TOOL_STATUS = {"query_dataset": "Querying the dataset", "web_search": "Searching the web",
+               "globe_events": "Reading globe events"}
 
 # What each table means. Columns, types and row counts are read from the database.
 TABLES = {
@@ -47,7 +50,7 @@ TABLES = {
     "narrative_diffusion_table": "every step of a narrative: who posted it where, in which order, hours after the first post",
     "narrative_spread_chain_table": "the order of subreddits a narrative went through",
     "narrative_topic_mapping": "topic cluster of a narrative. The labels are unnamed placeholders (LABEL_ME_n): never present them as topics",
-    "graph_edge_intelligence_table": "the posts behind the network graph, with the subreddit where each narrative began",
+    "graph_edge_intelligence_table": "posts behind the network graph. Join to narrative_intelligence_summary on narrative_id and use hours_from_origin = 0 for the first recorded author and subreddit",
     "subreddit_domain_flow_v2": "how often each subreddit linked to each domain",
     "clean_top_distinctive_domains": "domains typical for a subreddit. lift = share of the domain inside the subreddit / its share in the whole dataset",
     "echo_chamber_scores": "one lift per subreddit: how much more it relies on its own typical domains than the whole dataset does. Higher = more of an echo chamber",
@@ -147,23 +150,32 @@ class ChatAgent:
 
     def run(self, question: str, history: list[dict], web_search: bool) -> dict:
         """Answer with the first model that works. ``history``: [{"role", "text"}, ...], oldest first."""
+        return next(self.events(question, history, web_search, stream=False))["result"]
+
+    def events(self, question: str, history: list[dict], web_search: bool, *, stream: bool = True) -> Iterator[dict]:
+        """Both modes use the same tools, validation and fallback order. Only streaming emits previews."""
         items = [{"role": turn["role"], "content": turn["text"]} for turn in history]
         items.append({"role": "user", "content": question})
         instructions = self._instructions(web_search)
         deadline = time.monotonic() + TOTAL_SECONDS
         error = LLMError(MISSING_KEY_MESSAGE)
-        for config in agent_configs():
+        for index, config in enumerate(agent_configs()):
+            if stream and index:
+                yield {"type": "status", "message": "Trying another model"}
             try:
-                return self._run_with(config, instructions, list(items), web_search, deadline)
+                result = yield from self._run_with(config, instructions, list(items), web_search, deadline, stream)
+                yield {"type": "result", "result": result}
+                return
             except LLMError as exc:
                 logger.warning("Agent failed with %s: %s", config.model, exc)
                 error = exc
         raise error
 
-    def _run_with(self, config: LLMConfig, instructions: str, items: list[dict], web_search: bool, deadline: float) -> dict:
+    def _run_with(self, config: LLMConfig, instructions: str, items: list[dict], web_search: bool,
+                  deadline: float, stream: bool) -> Generator[dict, None, dict]:
         engine = "tavily" if tavily_key() else "openai" if config.provider == "OpenAI" else "duckduckgo"
         tools = TOOLS + ([OPENAI_SEARCH_TOOL if engine == "openai" else SEARCH_TOOL] if web_search else [])
-        names = {tool.get("name") for tool in tools}
+        names = {tool["name"] for tool in tools if "name" in tool}
         steps: list[dict] = []
         evidence: list[dict] = []
         consulted: list[dict] = []
@@ -173,7 +185,11 @@ class ChatAgent:
                 raise LLMError("The agent ran out of time.")
             # The last step has no tools, so the model has to answer with what it found.
             last = step == MAX_STEPS - 1 or left < 25
-            output = respond(config, instructions, items, [] if last else tools, timeout=min(left, MODEL_SECONDS))
+            args = (config, instructions, items, [] if last else tools, min(left, MODEL_SECONDS))
+            if stream:
+                output = yield from respond_stream(*args)
+            else:
+                output = respond(*args)
             steps += _web_steps(output)
             consulted += _consulted(output)
             calls = [item for item in output if item.get("type") == "function_call"]
@@ -182,6 +198,8 @@ class ChatAgent:
             items += output
             for call in calls:
                 name = call.get("name")  # a model can ask for web search although the user switched it off
+                if stream and name in names:
+                    yield {"type": "status", "message": TOOL_STATUS[name]}
                 result = (self._use(name, call.get("arguments"), steps, evidence, consulted) if name in names
                           else {"error": f"There is no tool {name}."})
                 items.append({"type": "function_call_output", "call_id": call["call_id"],

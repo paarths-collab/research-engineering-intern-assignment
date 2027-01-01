@@ -771,6 +771,35 @@ class SQLTranslator:
         subreddit = _extract_subreddit(query, self.valid_subreddits)
         date_range = _extract_date_range(query, reference_date)
 
+        if _has_any(q, ["what data do you have", "what does the dataset cover", "dataset date range",
+                        "what dates does the dataset cover", "which dates does the dataset cover"]):
+            return SQLPlan(
+                sql=(
+                    "SELECT COUNT(*) AS post_count, COUNT(DISTINCT subreddit) AS community_count, "
+                    "MIN(CAST(created_datetime AS DATE)) AS first_day, MAX(CAST(created_datetime AS DATE)) AS last_day "
+                    "FROM clean_posts"
+                ),
+                description="Reddit dataset coverage", tables=["clean_posts"], kind="aggregate",
+                metrics=["post_count", "community_count", "first_day", "last_day"],
+            )
+
+        if "narrative" in q and _has_any(q, ["spread the furthest", "spread the farthest", "spread the widest"]):
+            # These two tables use the same narrative IDs. Keep tied leaders and simultaneous first posts.
+            return SQLPlan(
+                sql=(
+                    "WITH leaders AS (SELECT narrative_id, representative_title, spread_strength, "
+                    "total_posts_x AS posts, unique_subreddits_x AS communities FROM narrative_intelligence_summary "
+                    "WHERE spread_strength IS NOT NULL QUALIFY RANK() OVER (ORDER BY spread_strength DESC) = 1) "
+                    "SELECT leaders.*, g.author AS first_author, g.subreddit AS first_subreddit "
+                    "FROM leaders LEFT JOIN graph_edge_intelligence_table g "
+                    "ON leaders.narrative_id = g.narrative_id AND g.hours_from_origin = 0 "
+                    "ORDER BY leaders.narrative_id, first_author, first_subreddit"
+                ),
+                description="Strongest narrative spread and first recorded posts",
+                tables=["narrative_intelligence_summary", "graph_edge_intelligence_table"],
+                metrics=["narrative_id", "spread_strength", "posts", "communities"],
+            )
+
         # Spike detection (for hybrid queries)
         if _has_any(q, ["spike", "spiked", "surge", "jump"]) and narrative_token:
             table = "graph_edge_intelligence_table"
@@ -800,6 +829,21 @@ class SQLTranslator:
         if _has_any(q, ["spike", "spiked", "surge", "jump"]) and not narrative_token:
             table = "daily_volume_v2"
             date_sql, date_params = _date_filter("created_datetime", date_range)
+            if "news" in q:
+                return SQLPlan(
+                    sql=(
+                        "WITH peaks AS (SELECT CAST(created_datetime AS DATE) AS date, post_count "
+                        f"FROM daily_volume_v2 WHERE post_count IS NOT NULL {date_sql} "
+                        "QUALIFY RANK() OVER (ORDER BY post_count DESC) = 1) "
+                        "SELECT peaks.*, p.title AS top_headline, p.subreddit, p.score "
+                        "FROM peaks LEFT JOIN clean_posts p ON CAST(p.created_datetime AS DATE) = peaks.date "
+                        "QUALIFY ROW_NUMBER() OVER (PARTITION BY peaks.date ORDER BY p.score DESC NULLS LAST, p.id) = 1 "
+                        "ORDER BY peaks.date ASC"
+                    ),
+                    description="Peak daily volume and a headline from that day",
+                    tables=[table, "clean_posts"], params=list(date_params), date_range=date_range,
+                    date_source=(table, "created_datetime"), metrics=["date", "post_count"],
+                )
             return SQLPlan(
                 sql=(
                     "SELECT CAST(created_datetime AS DATE) AS date, post_count "

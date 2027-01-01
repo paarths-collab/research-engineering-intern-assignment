@@ -6,14 +6,17 @@ FastAPI entrypoint for the deployable hybrid chatbot.
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from api_security import APISecurityMiddleware
+from api_security import APISecurityMiddleware, WorkLimitExceeded, ensure_work_budget
 from llm_models import LLMError, agent_configs
 
 from .agent import ChatAgent
@@ -27,6 +30,7 @@ llm_client = LLMClient()
 pipeline = ChatPipeline(llm_client)
 
 AI_UNAVAILABLE = "The AI agent is not available right now, and this question needs it. Please try again later."
+NDJSON = "application/x-ndjson"
 
 
 class Turn(BaseModel):
@@ -62,15 +66,51 @@ def health():
     }
 
 
-@app.post("/query")
-def query(payload: QueryRequest):
+@app.post("/query", responses={200: {"content": {NDJSON: {}}}})
+def query(payload: QueryRequest, accept: Annotated[str, Header()] = "application/json"):
+    agent = ChatAgent(pipeline.sql_store)
+    history = [turn.model_dump() for turn in payload.history]
+    if NDJSON in accept.lower():
+        return StreamingResponse(
+            _stream(agent, payload, history), media_type=NDJSON,
+            headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no", "Vary": "Accept"},
+        )
     try:
-        return ChatAgent(pipeline.sql_store).run(
-            payload.query, [turn.model_dump() for turn in payload.history], payload.web_search)
+        return agent.run(payload.query, history, payload.web_search)
     except LLMError as exc:
         logger.warning("Agent unavailable, using the pipeline: %s", exc)
+    return _fallback(payload)
+
+
+def _line(event: dict) -> str:
+    return json.dumps(jsonable_encoder(event), ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def _stream(agent: ChatAgent, payload: QueryRequest, history: list[dict]):
+    # A synchronous iterator keeps blocking provider and SQL calls off the ASGI event loop.
+    yield _line({"type": "status", "message": "Reading the question"})
+    try:
+        try:
+            for event in agent.events(payload.query, history, payload.web_search):
+                yield _line(event)
+        except LLMError as exc:
+            logger.warning("Agent unavailable, using the pipeline: %s", exc)
+            yield _line({"type": "status", "message": "Checking the dataset directly"})
+            yield _line({"type": "result", "result": _fallback(payload)})
+    except WorkLimitExceeded:
+        yield _line({"type": "error", "message": "Request limit reached. Try a shorter question."})
+    except Exception:
+        # HTTP headers are already sent. Do not forward raw provider errors or accept a partial answer.
+        logger.exception("Chatbot stream failed")
+        yield _line({"type": "error", "message": "The answer was interrupted. Please try again."})
+
+
+def _fallback(payload: QueryRequest) -> dict:
     try:
         result = pipeline.run(payload.query, web_search=payload.web_search)
+        ensure_work_budget()
+    except WorkLimitExceeded:
+        raise
     except Exception as exc:
         logger.exception("Chatbot pipeline failed: %s", exc)
         raise HTTPException(status_code=500, detail="Chatbot request failed")

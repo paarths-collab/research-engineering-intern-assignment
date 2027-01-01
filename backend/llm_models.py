@@ -19,9 +19,12 @@ Keys are read at call time, so nothing has to be imported in a special order.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
+import time
+from collections.abc import Generator
 from dataclasses import dataclass
 
 import httpx
@@ -273,13 +276,9 @@ def chat_completion_sync(
     return _text_from(response)
 
 
-def respond(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict], timeout: float) -> list[dict]:
-    """One step of an agent through the Responses API, which OpenAI and OpenRouter share.
-
-    Returns the output items: text, calls of our own tools, and web searches the provider ran itself.
-    """
+def _agent_request(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict]) -> tuple[str, dict]:
     if config.provider == "Gemini":
-        return _respond_gemini(config, instructions, items, tools, timeout)
+        return f"{GEMINI_BASE_URL}/chat/completions", _gemini_payload(config, instructions, items, tools)
     payload: dict = {"model": config.model, "instructions": instructions, "input": items,
                      "max_output_tokens": 6000, "store": False}
     if tools:
@@ -293,17 +292,20 @@ def respond(config: LLMConfig, instructions: str, items: list[dict], tools: list
     if include:
         payload["include"] = include
     base_url = OPENROUTER_BASE_URL if config.provider == "OpenRouter" else OPENAI_BASE_URL
-    response = _post(config, f"{base_url}/responses", payload, timeout)
-    try:
-        body = response.json()
-        if body.get("error") or body.get("status") == "failed":
-            raise LLMError(f"{config.provider} could not finish the answer.")
-        return body["output"]
-    except (ValueError, KeyError, AttributeError) as exc:
-        raise LLMError(f"{config.provider} returned an unexpected response.") from exc
+    return f"{base_url}/responses", payload
 
 
-def _post(config: LLMConfig, url: str, payload: dict, timeout: float) -> httpx.Response:
+def _agent_output(config: LLMConfig, body: dict) -> list[dict]:
+    if body.get("error") or body.get("status") in ("failed", "incomplete"):
+        raise LLMError(f"{config.provider} could not finish the answer.")
+    if config.provider == "Gemini":
+        return _gemini_output(body["choices"][0]["message"])
+    return body["output"]
+
+
+def respond(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict], timeout: float) -> list[dict]:
+    """One complete model step, including function calls and provider-side searches."""
+    url, payload = _agent_request(config, instructions, items, tools)
     consume_provider_call()
     try:
         response = httpx.post(url, json=payload, timeout=timeout, headers={"Authorization": f"Bearer {config.api_key}"})
@@ -311,11 +313,13 @@ def _post(config: LLMConfig, url: str, payload: dict, timeout: float) -> httpx.R
         raise LLMError(f"Could not reach {config.provider} ({type(exc).__name__}).") from exc
     if response.status_code != 200:
         raise _error_from(response, config)
-    return response
+    try:
+        return _agent_output(config, response.json())
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise LLMError(f"{config.provider} returned an unexpected response.") from exc
 
 
-def _respond_gemini(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict], timeout: float) -> list[dict]:
-    """The same step for Gemini, which has no Responses API: translated to and from chat completions."""
+def _gemini_payload(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict]) -> dict:
     messages: list[dict] = [{"role": "system", "content": instructions}]
     for item in items:
         if "role" in item:
@@ -330,16 +334,92 @@ def _respond_gemini(config: LLMConfig, instructions: str, items: list[dict], too
             "name": tool["name"], "description": tool["description"],
             "parameters": {key: value for key, value in tool["parameters"].items() if key != "additionalProperties"},
         }} for tool in tools]
-    response = _post(config, f"{GEMINI_BASE_URL}/chat/completions", payload, timeout)
+    return payload
+
+
+def _gemini_output(message: dict) -> list[dict]:
+    calls = [{"type": "function_call", "call_id": call["id"], "name": call["function"]["name"],
+              "arguments": call["function"]["arguments"]} for call in message.get("tool_calls") or []]
+    if calls:
+        # Gemini refuses the next step unless its message comes back unchanged, with its thought signatures.
+        calls[0]["gemini_message"] = message
+        return calls
+    text = re.sub(r"<thought>.*?(</thought>|$)", "", message.get("content") or "", flags=re.DOTALL)  # Gemma sends its thinking too
+    return [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+
+
+def _gemini_chunk(message: dict, delta: dict) -> str:
+    """Merge streamed calls by index, keeping Google's signatures for the next request."""
+    for part in delta.get("tool_calls") or []:
+        calls = message.setdefault("tool_calls", [])
+        index = part.get("index", len(calls))
+        if index == len(calls):
+            calls.append({"type": "function", "function": {"arguments": ""}})
+        call = calls[index]
+        call.update({k: v for k, v in part.items() if k not in ("function", "index") and v is not None})
+        function = part.get("function") or {}
+        if function.get("name"):
+            call["function"]["name"] = function["name"]
+        call["function"]["arguments"] += function.get("arguments") or ""
+    text = delta.get("content") or ""
+    if text:
+        message["content"] = (message.get("content") or "") + text
+    return text
+
+
+def respond_stream(config: LLMConfig, instructions: str, items: list[dict], tools: list[dict],
+                   timeout: float) -> Generator[dict, None, list[dict]]:
+    """Yield public text as it arrives. Return the complete step for tool calls and citations."""
+    url, payload = _agent_request(config, instructions, items, tools)
+    headers = {"Authorization": f"Bearer {config.api_key}", "Accept": "text/event-stream"}
+    deadline = time.monotonic() + timeout
+    consume_provider_call()
     try:
-        message = response.json()["choices"][0]["message"]
-        calls = [{"type": "function_call", "call_id": call["id"], "name": call["function"]["name"],
-                  "arguments": call["function"]["arguments"]} for call in message.get("tool_calls") or []]
-        if calls:
-            # Gemini refuses the next step unless its message comes back unchanged, with its thought signatures.
-            calls[0]["gemini_message"] = message
-            return calls
-        text = re.sub(r"<thought>.*?(</thought>|$)", "", message.get("content") or "", flags=re.DOTALL)  # Gemma sends its thinking too
-        return [{"type": "message", "content": [{"type": "output_text", "text": text}]}]
+        with httpx.stream("POST", url, json={**payload, "stream": True}, headers=headers, timeout=timeout) as response:
+            if response.status_code != 200:
+                response.read()
+                raise _error_from(response, config)
+            if "application/json" in response.headers.get("content-type", ""):
+                response.read()  # some compatible endpoints ignore stream=True
+                return _agent_output(config, response.json())
+
+            message = {"role": "assistant", "content": None}
+            visible = ""
+            for line in response.iter_lines():
+                if time.monotonic() > deadline:
+                    raise LLMError(f"{config.provider} took too long to answer.")
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                event = json.loads(data)
+                kind = event.get("type")
+                if event.get("error") or kind in ("error", "response.failed", "response.incomplete"):
+                    raise LLMError(f"{config.provider} could not finish the answer.")
+                if config.provider == "Gemini":
+                    if not event.get("choices"):
+                        continue
+                    choice = event["choices"][0]
+                    if _gemini_chunk(message, choice.get("delta") or {}):
+                        # Gemma sometimes puts <thought> in content, even split across chunks.
+                        content = re.sub(r"<[^>]*$", "", message["content"])
+                        public = re.sub(r"<thought>.*?(</thought>|$)", "", content, flags=re.DOTALL)
+                        if len(public) > len(visible):
+                            yield {"type": "delta", "text": public[len(visible):]}
+                            visible = public
+                    if choice.get("finish_reason") in ("stop", "tool_calls"):
+                        return _gemini_output(message)
+                    if choice.get("finish_reason"):
+                        break
+                elif kind == "response.output_text.delta" and event.get("delta"):
+                    yield {"type": "delta", "text": event["delta"]}
+                elif kind == "response.web_search_call.in_progress":
+                    yield {"type": "status", "message": "Searching the web"}
+                elif kind == "response.completed":
+                    return _agent_output(config, event["response"])
+            raise LLMError(f"{config.provider} ended the stream before completing the answer.")
+    except httpx.HTTPError as exc:
+        raise LLMError(f"Could not reach {config.provider} ({type(exc).__name__}).") from exc
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise LLMError("Gemini returned an unexpected response.") from exc
+        raise LLMError(f"{config.provider} returned an unexpected response.") from exc

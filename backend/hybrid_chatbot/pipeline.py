@@ -178,6 +178,8 @@ class ChatPipeline:
         # Deterministic guardrail for known ranking queries so LLM wording cannot
         # incorrectly claim the data is missing when snippets are present.
         sql_direct = _maybe_direct_sql_answer(query, sql_res.rows)
+        if not web_search and sql_res.rows and "top_headline" in sql_res.rows[0]:
+            sql_direct = _peak_answer(sql_res.rows, sql_res.coverage)
         if sql_direct:
             no_llm()
             return finish(
@@ -524,6 +526,8 @@ def _fallback_answer(
     web_hits: list[dict],
     web_search: bool,
 ) -> str:
+    if sql_rows and "top_headline" in sql_rows[0]:
+        return _peak_answer(sql_rows, sql_coverage)
     direct_sql = _maybe_direct_sql_answer(query, sql_rows)
     if direct_sql:
         return _force_single_paragraph(direct_sql)
@@ -719,17 +723,45 @@ def _looks_like_dataset_question(query: str) -> bool:
     return any(term in q for term in dataset_terms) or len(q) < 20
 
 
+def _peak_answer(rows: list[dict], coverage: Coverage | None) -> str:
+    paragraphs = []
+    for row in rows:
+        summary = f"Daily activity peaked at **{row['post_count']:,} posts** on **{row['date']}**."
+        if row.get("top_headline"):
+            summary += f" A top post that day in r/{row['subreddit']} was “{row['top_headline']}”."
+        paragraphs.append(summary)
+    paragraphs.append("This is Reddit activity. I couldn't independently verify the news or what caused the spike.")
+    if coverage and coverage.status == COVERAGE_PARTIAL:
+        paragraphs.append(coverage.reason)
+    return "\n\n".join(paragraphs)
+
+
 def _maybe_direct_sql_answer(query: str, sql_rows: list[dict]) -> str | None:
+    if not sql_rows:
+        return None
+    row = sql_rows[0]
+    if "community_count" in row:
+        return (f"The dataset covers **{row['post_count']:,} Reddit posts** across {row['community_count']} communities "
+                f"from **{row['first_day']}** to **{row['last_day']}**. It includes titles, authors, linked domains, "
+                "scores and comment counts. It is a historical snapshot.")
+    if "first_author" in row:
+        lines = [f"The highest spread score was **{row['spread_strength']}** (posts × communities)."]
+        for item in sql_rows:
+            author = item["first_author"]
+            origin = (f"u/{author} in r/{item['first_subreddit']}" if author and author != "[deleted]"
+                      else "author unavailable")
+            lines.append(f"- {item['representative_title'] or item['narrative_id']} "
+                         f"({item['posts']} posts across {item['communities']} communities). First recorded post by {origin}.")
+        return "\n".join(lines)
     q = query.lower()
     is_echo_extreme = (
         ("echo chamber" in q or "echo-chamber" in q or "echo" in q)
         and "lift" in q
         and ("highest" in q or "top" in q or "most" in q)
     )
-    if not is_echo_extreme or not sql_rows:
+    if not is_echo_extreme:
         return None
 
-    row = sql_rows[0]
     subreddit = row.get("subreddit")
     lift = row.get("lift")
     if subreddit is None or lift is None:

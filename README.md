@@ -35,6 +35,7 @@ Online discussions today are not purely organic — they are shaped by narrative
 - Every output is labelled `simulated`. Reactions and debate rounds are LLM-written, with labelled template fallbacks (rounds also use the template above 24 turns). This is not observed community data and not a validated forecast of real audiences.
 
 ### 🤖 Interactive Intelligence Console
+- The two-panel console at `/chatbot` sends `POST /api/chatbot/query` with `Accept: application/x-ndjson`. Each line contains a `status`, `delta`, `result` or `error` event. A new status clears preliminary text from the last step. Only the final result contains the checked answer, sources and evidence. Clients that omit this header still receive a single JSON response.
 - **Chat agent** (`/api/chatbot/query`): the model chooses its tools, reads the results, and continues until it can answer. It knows the meaning, columns and date range of all 19 dataset tables.
 - **Dataset tool**: read-only DuckDB `SELECT` queries over those tables, parsed and checked before they run, with a row cap and a time limit. A second tool reads the events of the Globe page.
 - **Models**: two free OpenRouter models, then four models of Google's free tier, then OpenAI, for each provider whose key is set. The next one is used when one is busy or fails. `OPENROUTER_MODEL` and `GEMINI_MODEL` take other models, separated by commas. Google may use free-tier questions to improve its products, and its terms allow only the paid tier for apps offered to users in the EEA, Switzerland and the UK.
@@ -157,7 +158,7 @@ The default output is `data/hybrid_chatbot.duckdb`. `--force` rebuilds tables th
 (cd frontend && npm test && npm run build)
 ```
 
-**Backend cold starts.** On Render's free plan the backend can take a few minutes to wake. Until it answers, the frontend shows saved copies of real API responses from `frontend/public/snapshots/`, with a small status label, and then loads live data by itself. AI requests show a saved answer when there is one. Otherwise the AI panels show a labelled sample assembled in the browser from the saved data (`frontend/lib/sampleAnswers.mjs`); samples are not model output. Free-form chatbot questions wait for the backend. To refresh the saved copies:
+**Backend cold starts.** On Render's free plan the backend can take a few minutes to wake. The chatbot waits for the live backend for every question, including examples. Other panels can show saved responses from `frontend/public/snapshots/` or labelled samples assembled by `frontend/lib/sampleAnswers.mjs` while the backend starts. Refresh the saved copies with the commands below.
 
 ```bash
 cd frontend
@@ -189,9 +190,9 @@ npm run snapshots -- --ai  # also saves AI answers (uses the backend's LLM key)
 ## ⚠️ Known Limits
 
 - **Historical snapshot.** The bundled analysis data covers 2024-07-23 to 2025-02-18. The chatbot, streamgraph, network, and polar views read these files. Current data is fetched only by on-demand calls (the Globe pipeline and news endpoints, and the streamgraph spike pipeline). Nothing is scheduled in this repository.
-- **Chatbot SQL is template-based.** Only the question shapes covered by the keyword templates in `sql_engine.py` produce SQL. Other questions use lexical snippets or are reported as outside the dataset.
+- **Chatbot fallback coverage.** The agent can write read-only SQL. If all models are unavailable, the fallback uses the templates in `sql_engine.py` and lexical retrieval. The four console examples have database answers, which arrive in one piece. For news questions the fallback distinguishes Reddit headlines from independently verified coverage.
 - **SQL scope must be supported.** Snapshot aggregates cannot answer dated questions; unsupported date/entity scopes and multiple-subreddit queries return `insufficient_coverage` with an explanation. No broader count or ranking is substituted. Trend evidence and synthesis prompts retain the full dated series.
-- **Chatbot retrieval is lexical.** It is token overlap over snippets generated from CSV rows. There is no semantic search.
+- **Fallback retrieval is lexical.** It uses token overlap over snippets generated from CSV rows.
 - **Globe news is per cluster.** Each event cluster carries only the news sources of its own events, up to five.
 - **Input provenance is visible.** Globe and Perspective distinguish demo samples, pipeline snapshots, cached context, and unknown sources. A backend response does not establish that a headline is live reporting.
 - **Simulation is illustrative.** Persona output is roleplay, labelled `simulated`, and not validated. `/api/perspective/simulate` fetches news context from the Globe API (`PERSPECTIVE_GLOBE_API_URL`, default localhost) and continues without it when that fails.

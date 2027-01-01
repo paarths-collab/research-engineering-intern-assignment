@@ -53,14 +53,16 @@ test('snapshots cover the start-up, then live data takes over and the token is n
   assert.equal(isSnapshot(await apiFetch('/api/ai', { method: 'POST', body: '{"q":1}' })), true);
   assert.equal(getBackendState().savedAnswer, true);
 
+  const liveOnly = apiFetch('/api/ai', { method: 'POST', body: '{"q":1}', liveOnly: true });
   const waiting = apiFetch('/api/ai', { method: 'POST', body: '{"q":2}' });
   const unsaved = apiFetch('/api/b');
   assert.equal(sent.length, 0);
   awake = true;
+  assert.deepEqual(await (await liveOnly).json(), { from: 'live' });
   assert.deepEqual(await (await waiting).json(), { from: 'live' });
   assert.deepEqual(await (await unsaved).json(), { from: 'live' });
   assert.deepEqual([getBackendState().phase, getBackendState().version, getBackendState().savedAnswer], ['ready', 1, false]);
-  assert.equal(sent.filter(([path]) => path === '/api/ai').length, 1);
+  assert.equal(sent.filter(([path]) => path === '/api/ai').length, 2);
   assert.equal(isSnapshot(await apiFetch('/api/a')), false);
 
   awake = false; // the host puts the backend back to sleep

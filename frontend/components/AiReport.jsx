@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import { reportMarkdown } from "../lib/reportMarkdown.mjs";
 
 /** An AI-written report: headings, lists and tables. Text size comes from the parent. */
-export default function AiReport({ children, accent = "#FFB800" }) {
+export default function AiReport({ children, accent = "#FFB800", streaming = false }) {
   const heading = ({ children: title }) => (
     <h3 className="mt-6 mb-2 border-b border-white/10 pb-1 font-bold uppercase tracking-wider first:mt-0" style={{ color: accent }}>
       {title}
@@ -15,6 +15,8 @@ export default function AiReport({ children, accent = "#FFB800" }) {
     <div className="leading-relaxed text-white/80 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        disallowedElements={streaming ? ["a", "img"] : undefined}
+        unwrapDisallowed
         components={{
           h1: heading, h2: heading, h3: heading,
           h4: ({ children: title }) => <h4 className="mt-4 mb-1 font-bold text-white">{title}</h4>,

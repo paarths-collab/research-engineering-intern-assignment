@@ -61,8 +61,9 @@ async function read(input, init, timeoutMs) {
 /**
  * fetch for the project API. Rejects with a readable message on HTTP errors.
  * timeoutMs limits the live request only, not the time spent waiting for the backend to start.
+ * liveOnly makes a POST wait for the backend even when a sample or snapshot is available.
  */
-export async function apiFetch(input, { timeoutMs, ...init } = {}) {
+export async function apiFetch(input, { timeoutMs, liveOnly = false, ...init } = {}) {
   const method = String(init.method || 'GET').toUpperCase();
   const work = !['GET', 'HEAD', 'OPTIONS'].includes(method);
   let requestInit = init;
@@ -75,7 +76,7 @@ export async function apiFetch(input, { timeoutMs, ...init } = {}) {
       throw new Error('Analysis requests require the same-origin API or a configured backend origin.');
     }
     recheckIfQuiet();
-    if (isWakeEnabled() && getBackendState().phase !== 'ready') {
+    if (!liveOnly && isWakeEnabled() && getBackendState().phase !== 'ready') {
       const saved = await loadSnapshot(method, input, init.body);
       if (saved && getBackendState().phase !== 'ready') { noteAnswer(method, input, true); return saved; }
       const sample = await sampleAnswer(input, init.body, async (path) => (await loadSnapshot('GET', path))?.json());
